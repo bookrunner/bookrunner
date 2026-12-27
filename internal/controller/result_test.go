@@ -59,4 +59,14 @@ func TestInspectJobReadsExitCodeAndImagePull(t *testing.T) {
 	if !got.deadline || !got.started || got.exitCode == nil || *got.exitCode != 137 {
 		t.Fatalf("deadline kill = %+v", got)
 	}
+
+	backoff := &batchv1.Job{Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{{
+		Type:   batchv1.JobFailed,
+		Status: corev1.ConditionTrue,
+		Reason: "BackoffLimitExceeded",
+	}}}}
+	got = inspectJob(backoff, nil)
+	if !got.jobFailed || got.failReason != "BackoffLimitExceeded" || got.deadline {
+		t.Fatalf("backoff = %+v", got)
+	}
 }

@@ -65,6 +65,9 @@ func ParseRoutes(raw []byte) (*Config, error) {
 		if route.Name == "" || route.Runbook == "" || route.Source == "" {
 			return nil, fmt.Errorf("route name, source and runbook are required")
 		}
+		if len(route.Match) == 0 {
+			return nil, fmt.Errorf("route %s must set at least one match", route.Name)
+		}
 		if _, ok := seen[route.Name]; ok {
 			return nil, fmt.Errorf("duplicate route name %s", route.Name)
 		}
@@ -93,6 +96,9 @@ func (c *Config) NeedsOwner(route Route) bool {
 }
 
 func matchRoute(route Route, values map[string]string) bool {
+	if len(route.Match) == 0 {
+		return false
+	}
 	for key, want := range route.Match {
 		if values[key] != want {
 			return false

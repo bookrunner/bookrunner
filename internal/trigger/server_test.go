@@ -91,6 +91,12 @@ func TestWebhookResponses(t *testing.T) {
 			t.Fatalf("status = %d", rec.Code)
 		}
 	})
+	t.Run("request too large", func(t *testing.T) {
+		body := bytes.Repeat([]byte("a"), maxRequestBytes+1)
+		if rec := post(handler, "secret", body); rec.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("status = %d", rec.Code)
+		}
+	})
 	t.Run("several alerts", func(t *testing.T) {
 		payload := map[string]any{
 			"alerts": []map[string]any{
@@ -129,6 +135,32 @@ func TestWebhookResponses(t *testing.T) {
 			t.Fatal("matching alert in a mixed request was not created")
 		}
 	})
+}
+
+func TestHealthAndReady(t *testing.T) {
+	srv, _ := testServer(t)
+	handler := srv.HealthHandler()
+	for _, path := range []string{"/healthz", "/readyz"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s status = %d", path, rec.Code)
+		}
+	}
+	empty := &Server{}
+	req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
+	rec := httptest.NewRecorder()
+	empty.HealthHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("readyz without routes = %d", rec.Code)
+	}
+}
+
+func TestEmptyMatchDoesNotMatch(t *testing.T) {
+	if matchRoute(Route{Name: "catch-all"}, map[string]string{"alertname": "Anything"}) {
+		t.Fatal("a route with no match must not accept an alert")
+	}
 }
 
 func TestOwnerRouteDoesNotMatchWithoutOwner(t *testing.T) {
@@ -183,6 +215,74 @@ routes:
 	}
 	if len(list.Items) != 0 {
 		t.Fatalf("unowned pod created %d executions", len(list.Items))
+	}
+}
+
+func TestOwnerRouteWithoutPodLabelDoesNotFailWebhook(t *testing.T) {
+	dir := t.TempDir()
+	routes := filepath.Join(dir, "routes.yaml")
+	token := filepath.Join(dir, "token")
+	content := []byte(`
+version: v1alpha1
+maxAlertAge: 1h
+routes:
+  - name: owner
+    source: alertmanager
+    match:
+      alertname: BookrunnerPodTest
+      owner.kind: Deployment
+    runbook: sample-sleep
+    params:
+      RB_NAMESPACE: { from: namespace }
+      RB_NAME: { from: owner.name }
+  - name: sample
+    source: alertmanager
+    match:
+      alertname: BookrunnerTest
+    runbook: sample-success
+    params:
+      RB_NAMESPACE: { from: namespace }
+`)
+	if err := os.WriteFile(routes, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(token, []byte("secret\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	scheme := runtime.NewScheme()
+	_ = clientgoscheme.AddToScheme(scheme)
+	_ = v1alpha1.AddToScheme(scheme)
+	kube := fake.NewClientBuilder().WithScheme(scheme).Build()
+	srv := &Server{Client: kube, Reader: kube, RoutesPath: routes, TokenPath: token}
+	if err := srv.LoadInitial(); err != nil {
+		t.Fatal(err)
+	}
+	payload := map[string]any{
+		"alerts": []map[string]any{
+			{
+				"status":      "firing",
+				"fingerprint": "fp-missing-pod",
+				"startsAt":    time.Now().UTC().Format(time.RFC3339Nano),
+				"labels":      map[string]string{"alertname": "BookrunnerPodTest", "namespace": "default"},
+			},
+			{
+				"status":      "firing",
+				"fingerprint": "fp-after-missing-pod",
+				"startsAt":    time.Now().UTC().Format(time.RFC3339Nano),
+				"labels":      map[string]string{"alertname": "BookrunnerTest", "namespace": "default"},
+			},
+		},
+	}
+	raw, _ := json.Marshal(payload)
+	if rec := post(srv.Handler(), "secret", raw); rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var list v1alpha1.RunbookExecutionList
+	if err := kube.List(context.Background(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Items) != 1 || list.Items[0].Spec.Trigger.CorrelationID != "fp-after-missing-pod" {
+		t.Fatalf("executions = %#v", list.Items)
 	}
 }
 
@@ -400,6 +500,19 @@ func TestInvalidRoutesStopStartupAndReloadKeepsLastValid(t *testing.T) {
 	srv := &Server{RoutesPath: path}
 	if err := srv.LoadInitial(); err == nil {
 		t.Fatal("invalid routes should fail startup")
+	}
+	emptyMatch := []byte(`
+version: v1alpha1
+routes:
+  - name: catch-all
+    source: alertmanager
+    runbook: sample-success
+`)
+	if err := os.WriteFile(path, emptyMatch, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.LoadInitial(); err == nil {
+		t.Fatal("a route with no match should fail startup")
 	}
 
 	good := []byte(`

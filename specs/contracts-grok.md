@@ -46,7 +46,7 @@ If `activeDeadlineSeconds` passes before the script starts:
 ## 5. Job creation and pull secrets (T3, T4)
 
 - The Job copies `imagePullSecrets` from the Runbook.
-- If the API server refuses to create the Job, the execution fails with `JobCreationFailed`.
+- If the API server refuses to create the Job as invalid or forbidden, the execution fails with `JobCreationFailed`. A timeout or dropped connection is retried.
 - `JobCreationFailed` does not count towards the limit, because `startedAt` stays empty.
 
 ## 6. End-to-end alert fixture (T6)

@@ -8,21 +8,29 @@ import (
 )
 
 type jobOutcome struct {
-	started   bool
-	finished  bool
-	imagePull bool
-	deadline  bool
-	exitCode  *int32
-	message   string
-	imageID   string
+	started    bool
+	finished   bool
+	imagePull  bool
+	deadline   bool
+	jobFailed  bool
+	failReason string
+	exitCode   *int32
+	message    string
+	imageID    string
 }
 
 func inspectJob(job *batchv1.Job, pod *corev1.Pod) jobOutcome {
 	var out jobOutcome
 	if job != nil {
 		for _, cond := range job.Status.Conditions {
-			if (cond.Type == batchv1.JobFailed || cond.Type == batchv1.JobFailureTarget) && cond.Status == corev1.ConditionTrue && cond.Reason == "DeadlineExceeded" {
-				out.deadline = true
+			if (cond.Type == batchv1.JobFailed || cond.Type == batchv1.JobFailureTarget) && cond.Status == corev1.ConditionTrue {
+				out.jobFailed = true
+				if cond.Reason != "" {
+					out.failReason = cond.Reason
+				}
+				if cond.Reason == "DeadlineExceeded" {
+					out.deadline = true
+				}
 			}
 		}
 	}

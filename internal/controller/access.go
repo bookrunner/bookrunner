@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	"github.com/bookrunner/bookrunner/api/v1alpha1"
@@ -12,6 +11,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func (r *ExecutionReconciler) ensureAccess(ctx context.Context, exec *v1alpha1.RunbookExecution, rb *v1alpha1.Runbook, target v1alpha1.Target) error {
@@ -38,6 +38,9 @@ func (r *ExecutionReconciler) ensureServiceAccount(ctx context.Context, exec *v1
 }
 
 func (r *ExecutionReconciler) ensureRoleBinding(ctx context.Context, exec *v1alpha1.RunbookExecution, rb *v1alpha1.Runbook, target v1alpha1.Target) error {
+	if err := r.deleteStaleBindings(ctx, exec, target.Namespace, rb.Spec.Job.ClusterRoleName); err != nil {
+		return err
+	}
 	binding := &rbacv1.RoleBinding{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      objectName(string(exec.UID)),
@@ -57,9 +60,43 @@ func (r *ExecutionReconciler) ensureRoleBinding(ctx context.Context, exec *v1alp
 	}
 	err := r.Create(ctx, binding)
 	if apierrors.IsAlreadyExists(err) {
-		return nil
+		var existing rbacv1.RoleBinding
+		if getErr := r.reader().Get(ctx, types.NamespacedName{Namespace: target.Namespace, Name: binding.Name}, &existing); getErr != nil {
+			return getErr
+		}
+		if existing.RoleRef.Name == rb.Spec.Job.ClusterRoleName {
+			return nil
+		}
+		if delErr := r.Delete(ctx, &existing); delErr != nil && !apierrors.IsNotFound(delErr) {
+			return delErr
+		}
+		return r.Create(ctx, binding)
 	}
 	return err
+}
+
+func (r *ExecutionReconciler) deleteStaleBindings(ctx context.Context, exec *v1alpha1.RunbookExecution, namespace, roleName string) error {
+	var bindings rbacv1.RoleBindingList
+	if err := r.reader().List(ctx, &bindings, client.MatchingLabels{
+		labelManagedBy: managedByValue,
+		labelExecution: exec.Name,
+	}); err != nil {
+		return err
+	}
+	name := objectName(string(exec.UID))
+	for i := range bindings.Items {
+		item := &bindings.Items[i]
+		if item.Name != name {
+			continue
+		}
+		if item.Namespace == namespace && item.RoleRef.Name == roleName {
+			continue
+		}
+		if err := r.Delete(ctx, item); err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *ExecutionReconciler) accessReady(ctx context.Context, exec *v1alpha1.RunbookExecution, roleName, namespace string) (bool, error) {
@@ -69,25 +106,32 @@ func (r *ExecutionReconciler) accessReady(ctx context.Context, exec *v1alpha1.Ru
 	}
 	user := "system:serviceaccount:" + NamespaceRunbooks + ":" + objectName(string(exec.UID))
 	for _, rule := range role.Rules {
+		names := rule.ResourceNames
+		if len(names) == 0 {
+			names = []string{""}
+		}
 		for _, group := range rule.APIGroups {
 			for _, resource := range rule.Resources {
 				for _, verb := range rule.Verbs {
-					sar := &authzv1.SubjectAccessReview{
-						Spec: authzv1.SubjectAccessReviewSpec{
-							User: user,
-							ResourceAttributes: &authzv1.ResourceAttributes{
-								Namespace: namespace,
-								Verb:      verb,
-								Group:     group,
-								Resource:  resource,
+					for _, name := range names {
+						sar := &authzv1.SubjectAccessReview{
+							Spec: authzv1.SubjectAccessReviewSpec{
+								User: user,
+								ResourceAttributes: &authzv1.ResourceAttributes{
+									Namespace: namespace,
+									Verb:      verb,
+									Group:     group,
+									Resource:  resource,
+									Name:      name,
+								},
 							},
-						},
-					}
-					if err := r.Create(ctx, sar); err != nil {
-						return false, err
-					}
-					if !sar.Status.Allowed {
-						return false, nil
+						}
+						if err := r.Create(ctx, sar); err != nil {
+							return false, err
+						}
+						if !sar.Status.Allowed {
+							return false, nil
+						}
 					}
 				}
 			}
@@ -129,9 +173,6 @@ func (r *ExecutionReconciler) accessWait() time.Duration {
 func (r *ExecutionReconciler) recheckClusterRole(ctx context.Context, rb *v1alpha1.Runbook) error {
 	var role rbacv1.ClusterRole
 	err := r.reader().Get(ctx, types.NamespacedName{Name: rb.Spec.Job.ClusterRoleName}, &role)
-	if apierrors.IsNotFound(err) {
-		return fmt.Errorf("ClusterRole %s was not found", rb.Spec.Job.ClusterRoleName)
-	}
 	if err != nil {
 		return err
 	}

@@ -24,6 +24,7 @@ import (
 var (
 	testCfg    *rest.Config
 	testClient client.Client
+	testReader client.Reader
 	testEnv    *envtest.Environment
 	testUser   = "kubernetes-admin"
 )
@@ -46,10 +47,10 @@ func TestMain(m *testing.M) {
 	}
 	testCfg = cfg
 
-	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
-		Scheme:  NewScheme(),
-		Metrics: metricsserver.Options{BindAddress: "0"},
-	})
+	opts := ManagerOptions(Options{AccessTimeout: 5 * time.Second})
+	opts.Metrics = metricsserver.Options{BindAddress: "0"}
+	opts.HealthProbeBindAddress = "0"
+	mgr, err := ctrl.NewManager(cfg, opts)
 	if err != nil {
 		panic(err)
 	}
@@ -57,6 +58,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	testClient = mgr.GetClient()
+	testReader = mgr.GetAPIReader()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {

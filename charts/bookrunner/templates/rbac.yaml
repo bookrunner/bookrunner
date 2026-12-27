@@ -15,24 +15,9 @@ kind: ClusterRole
 metadata:
   name: bookrunner-controller-base
 rules:
-  - apiGroups: ["bookrunner.github.io"]
-    resources: ["runbooks", "runbooks/status", "runbookexecutions", "runbookexecutions/status"]
-    verbs: ["get", "list", "watch", "update", "patch"]
-  - apiGroups: ["bookrunner.github.io"]
-    resources: ["runbookexecutions"]
-    verbs: ["delete"]
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["get", "list", "watch"]
-  - apiGroups: [""]
-    resources: ["serviceaccounts", "configmaps", "pods"]
-    verbs: ["get", "list", "watch", "create", "delete"]
-  - apiGroups: ["batch"]
-    resources: ["jobs"]
-    verbs: ["get", "list", "watch", "create", "delete"]
-  - apiGroups: ["coordination.k8s.io"]
-    resources: ["leases"]
-    verbs: ["get", "list", "watch", "create", "update", "delete"]
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["clusterroles"]
     verbs: ["get", "list", "watch"]
@@ -64,6 +49,45 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: bookrunner-controller-base
+subjects:
+  - kind: ServiceAccount
+    name: bookrunner-controller
+    namespace: bookrunner-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: bookrunner-controller
+  namespace: runbooks
+rules:
+  - apiGroups: ["bookrunner.github.io"]
+    resources: ["runbooks", "runbooks/status", "runbookexecutions", "runbookexecutions/status"]
+    verbs: ["get", "list", "watch", "update", "patch"]
+  - apiGroups: ["bookrunner.github.io"]
+    resources: ["runbookexecutions"]
+    verbs: ["delete"]
+  - apiGroups: [""]
+    resources: ["serviceaccounts", "configmaps"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: bookrunner-controller
+  namespace: runbooks
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: bookrunner-controller
 subjects:
   - kind: ServiceAccount
     name: bookrunner-controller

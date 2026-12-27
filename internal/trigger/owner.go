@@ -19,6 +19,9 @@ type Owner struct {
 }
 
 func LookupOwner(ctx context.Context, c client.Reader, namespace, podName string) (*Owner, error) {
+	if namespace == "" || podName == "" {
+		return nil, nil
+	}
 	var pod corev1.Pod
 	err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: podName}, &pod)
 	if apierrors.IsNotFound(err) {

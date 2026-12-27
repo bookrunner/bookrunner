@@ -5,6 +5,7 @@ import (
 
 	"github.com/bookrunner/bookrunner/api/v1alpha1"
 	batchv1 "k8s.io/api/batch/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -27,6 +28,9 @@ func (r *ExecutionReconciler) cleanupAccess(ctx context.Context, exec *v1alpha1.
 			return err
 		}
 	}
+	if err := r.deleteExecutionBindings(ctx, exec); err != nil {
+		return err
+	}
 	sa := &corev1.ServiceAccount{}
 	err := r.reader().Get(ctx, types.NamespacedName{Namespace: NamespaceRunbooks, Name: name}, sa)
 	if err == nil {
@@ -35,6 +39,43 @@ func (r *ExecutionReconciler) cleanupAccess(ctx context.Context, exec *v1alpha1.
 		}
 	} else if !apierrors.IsNotFound(err) {
 		return err
+	}
+	return nil
+}
+
+func (r *ExecutionReconciler) deleteExecutionBindings(ctx context.Context, exec *v1alpha1.RunbookExecution) error {
+	var bindings rbacv1.RoleBindingList
+	if err := r.reader().List(ctx, &bindings, client.MatchingLabels{
+		labelManagedBy: managedByValue,
+		labelExecution: exec.Name,
+	}); err != nil {
+		return err
+	}
+	name := objectName(string(exec.UID))
+	for i := range bindings.Items {
+		if bindings.Items[i].Name != name {
+			continue
+		}
+		if err := r.Delete(ctx, &bindings.Items[i]); err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *ExecutionReconciler) releaseHeldLocks(ctx context.Context, exec *v1alpha1.RunbookExecution) error {
+	var leases coordinationv1.LeaseList
+	if err := r.reader().List(ctx, &leases, client.InNamespace(NamespaceRunbooks)); err != nil {
+		return err
+	}
+	for i := range leases.Items {
+		lease := &leases.Items[i]
+		if lease.Spec.HolderIdentity == nil || *lease.Spec.HolderIdentity != string(exec.UID) {
+			continue
+		}
+		if err := r.Delete(ctx, lease); err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
 	}
 	return nil
 }

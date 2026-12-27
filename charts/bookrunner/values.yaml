@@ -27,3 +27,6 @@ networkPolicy:
   egressCIDRs: []
 webhookToken:
   secretName: bookrunner-webhook-token
+prometheus:
+  enabled: true
+  labels: {}

@@ -43,3 +43,18 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bookrunner-controller
+  namespace: bookrunner-system
+  labels:
+    app: bookrunner-controller
+spec:
+  selector:
+    app: bookrunner-controller
+  ports:
+    - name: metrics
+      port: 9090
+      targetPort: 9090

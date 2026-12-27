@@ -1,3 +1,39 @@
+{{- $prom := and .Values.prometheus.enabled (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1") }}
+{{- if $prom }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: bookrunner-alerts
+  namespace: bookrunner-system
+  {{- with .Values.prometheus.labels }}
+  labels:
+    {{- range $key, $value := . }}
+    {{ $key }}: {{ $value | quote }}
+    {{- end }}
+  {{- end }}
+spec:
+  groups:
+    - name: bookrunner
+      rules:
+        - alert: BookrunnerExecutionFailed
+          expr: time() - bookrunner_execution_last_failure_timestamp_seconds < 900
+          labels:
+            bookrunner_internal: "true"
+        - alert: BookrunnerCleanupBlocked
+          expr: bookrunner_cleanup_blocked > 0
+          for: 10m
+          labels:
+            bookrunner_internal: "true"
+        - alert: BookrunnerRoutesInvalid
+          expr: bookrunner_trigger_routes_valid == 0
+          for: 5m
+          labels:
+            bookrunner_internal: "true"
+        - alert: BookrunnerExecutionRefused
+          expr: increase(bookrunner_trigger_alerts_total{result="refused"}[15m]) > 0
+          labels:
+            bookrunner_internal: "true"
+{{- else }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -26,3 +62,4 @@ data:
             expr: increase(bookrunner_trigger_alerts_total{result="refused"}[15m]) > 0
             labels:
               bookrunner_internal: "true"
+{{- end }}

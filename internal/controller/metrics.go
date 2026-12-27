@@ -20,7 +20,7 @@ var (
 	executionDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "bookrunner_execution_duration_seconds",
 		Help:    "Time from startedAt to finishedAt.",
-		Buckets: prometheus.DefBuckets,
+		Buckets: durationBuckets,
 	}, []string{"runbook", "mode"})
 
 	lastFailure = prometheus.NewGaugeVec(prometheus.GaugeOpts{
@@ -32,7 +32,14 @@ var (
 		Name: "bookrunner_cleanup_blocked",
 		Help: "Runs whose pod cannot be confirmed as stopped.",
 	})
+
+	blockedMu   sync.Mutex
+	blockedRuns = map[string]struct{}{}
 )
+
+// durationBuckets covers runbook Jobs, whose default timeout is 5 minutes and
+// whose timeout may be many hours.
+var durationBuckets = []float64{1, 5, 10, 30, 60, 120, 300, 600, 1800, 3600, 7200, 14400, 28800, 86400}
 
 func registerMetrics() {
 	metricsOnce.Do(func() {
@@ -57,4 +64,20 @@ func recordFinalMetrics(exec *v1alpha1.RunbookExecution) {
 	if exec.Status.Phase == v1alpha1.PhaseFailed {
 		lastFailure.WithLabelValues(exec.Spec.RunbookRef).Set(float64(time.Now().Unix()))
 	}
+}
+
+func markCleanupBlocked(uid string) {
+	registerMetrics()
+	blockedMu.Lock()
+	defer blockedMu.Unlock()
+	blockedRuns[uid] = struct{}{}
+	cleanupBlocked.Set(float64(len(blockedRuns)))
+}
+
+func clearCleanupBlocked(uid string) {
+	registerMetrics()
+	blockedMu.Lock()
+	defer blockedMu.Unlock()
+	delete(blockedRuns, uid)
+	cleanupBlocked.Set(float64(len(blockedRuns)))
 }

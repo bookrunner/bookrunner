@@ -163,9 +163,9 @@ All reads in this sequence go directly to the API server, not to the cache.
 
 1. Evaluate rules 1 to 7. Most rejections end here, without a lock.
 2. Add the finalizer.
-3. Take the lock.
-4. Evaluate all rules with the current Runbook and existing executions.
-5. Set reason `PreparingAccess`. Create the service account, the RoleBinding and the ConfigMap with the script.
+3. Take the lock. Release any other lock this execution still holds.
+4. Evaluate all rules with the current Runbook and existing executions. If the resolved target is not the one that was locked, release that lock and start again.
+5. Set reason `PreparingAccess`. Create the service account, the RoleBinding and the ConfigMap with the script. If `clusterRoleName` or the target namespace has changed, replace the RoleBinding.
 6. Wait until the access is active.
 7. Write `status.resolved`, `status.jobName` and reason `Starting`.
 8. Create the Job.
@@ -195,14 +195,19 @@ Every step can be repeated, and restarting continues from what exists:
 |---|---|
 | Pending, `jobName` not set | Start sequence again. Existing objects are reused, or replaced if they no longer match |
 | Pending, `jobName` set, Job exists | Continue with step 9 |
-| `jobName` set, Job missing | Failed, `JobMissing`. **The Job is never created again** |
+| `jobName` set, reason `Starting`, Job missing, within 60 seconds | Create the Job again with the same name |
+| `jobName` set, Job missing after that | Failed, `JobMissing`. **The Job is never created again** |
 | Final phase, finalizer still present | Continue the end sequence |
 
 `jobName` is written before the Job is created. A crash between the two causes a failed execution that never ran, which a person looks at. The alternative could run a script twice.
 
 The controller decides on `JobMissing` only after the Job has been missing for 60 seconds. This gives a former leader, which may still be between steps 7 and 8, time to stop.
 
-A sweep every 10 minutes deletes temporary objects whose execution no longer exists.
+API errors are never a rejection. A failed ClusterRole read is retried. If creating the Job fails with a timeout or dropped connection, the controller retries Create with the same name while the execution is still `Starting` and inside that 60 second grace. `JobCreationFailed` is used only when the API server refuses the Job as invalid or forbidden.
+
+A sweep every 10 minutes deletes temporary objects whose execution no longer exists. It lists those objects first and the executions afterwards, so a run that starts during the sweep keeps its objects.
+
+If an execution is rejected or expires after the lock or temporary access exists, including during `PreparingAccess`, the controller removes the RoleBinding, ServiceAccount and Lease before it drops the finalizer.
 
 ## 5. Access and Job
 
@@ -220,7 +225,7 @@ Objects in `runbooks` have an owner reference to the execution. The RoleBinding 
 
 ### Checking access (Q38)
 
-The controller reads the ClusterRole and sends one `SubjectAccessReview` per combination of API group, resource and verb, for the temporary account in the target namespace. All must be allowed. It repeats this every second for up to 30 seconds, then fails with `AccessSetupFailed`.
+The controller reads the ClusterRole and sends one `SubjectAccessReview` per combination of API group, resource and verb, for the temporary account in the target namespace. If a rule lists `resourceNames`, the check uses each of those names. All must be allowed. It repeats this every second for up to 30 seconds, then fails with `AccessSetupFailed`.
 
 With several API servers, one of them can still be slightly behind. The first `kubectl` call of a script can then fail, which ends the run as `ScriptFailed`. This is accepted for the MVP.
 
@@ -241,6 +246,8 @@ This is not complete protection. A role that can create pods or Jobs can still m
 
 The controller's own ClusterRole uses an aggregation rule. Each runbook ships a small second ClusterRole, labelled `bookrunner.github.io/aggregate-to-controller: "true"`, that grants `bind` on its own role by name. With Argo CD, set `resource.compareoptions.ignoreAggregatedRoles: true`, or the filled-in rules show up as drift. `envtest` does not run aggregation, so tests set the rules directly.
 
+The controller may create Jobs, ServiceAccounts and ConfigMaps only in `runbooks`. Pods there are read-only. Those rights live in a Role in `runbooks`. The ClusterRole keeps only cluster-wide needs: Namespaces, ClusterRoles, RoleBindings in target namespaces, and SubjectAccessReviews. The manager cache watches namespaced objects only in `runbooks`.
+
 ### Job (Q31)
 
 | Setting | Value |
@@ -257,6 +264,8 @@ The controller's own ClusterRole uses an aggregation rule. Each runbook ships a 
 | Resources | Controller settings. Default: requests 50m CPU and 64Mi, memory limit 256Mi |
 
 The controller records an image pull error while the pod is still visible, because Kubernetes deletes the pod when the deadline passes.
+
+If the Job fails for another reason, including `BackoffLimitExceeded` after a pod is evicted or deleted, the execution ends. `DeadlineExceeded` still wins when it is present. Otherwise a run that had started is `Failed` with `ScriptFailed`, and a run that had not started is `Failed` with `PodNotStarted`, or `ImagePullFailed` if an image pull error was seen. The lock and temporary access are removed as for any other finished run.
 
 ### Script (Q33)
 
@@ -327,6 +336,7 @@ routes:
 ```
 
 - The first matching route wins. Matching is by exact equality only.
+- A route must set at least one `match` key. An empty or missing `match` is an error, because it would accept every alert.
 - `from` accepts any alert label, plus `owner.kind` and `owner.name`. Annotations are not allowed, because they are free text.
 - Unknown fields and duplicate route names are errors.
 - If a `from` value is missing or empty, no execution is created. This is logged and counted.
@@ -340,6 +350,7 @@ The service does not read Runbook objects (Q57). The controller checks parameter
 - It follows controller owner references: pod to ReplicaSet to its owner, and pod to Job to CronJob. The last owner found is the result.
 - For a Job created by a CronJob, that is the CronJob. For any other Job, it is the Job.
 - A pod without an owner, or one that no longer exists, has no `owner.*` values. Routes that need them do not match. Later routes that use only labels still can.
+- An alert with no `namespace` or `pod` label is treated the same way: there is no owner, the route does not match, and the webhook does not return 503.
 
 ### HTTP responses (Q58, Q59, Q60)
 
@@ -471,17 +482,18 @@ Nothing here blocks development.
 |---|---|
 | Alertmanager webhook | `POST /webhook/alertmanager`, port 8080, with or without TLS |
 | Routing explain | `POST /explain/alertmanager`, port 8080, same bearer token as the webhook |
-| Health checks | `/healthz` and `/readyz`, port 8081 |
+| Health checks | `/healthz` and `/readyz`, port 8081. The chart probes both on the controller and the trigger |
 | Metrics | `/metrics`, port 9090 |
+| Request body | At most 1 MiB. A larger webhook or explain request is refused with HTTP 413 |
 
 **Metrics**
 
 | Metric | Type | Labels |
 |---|---|---|
 | `bookrunner_executions_total` | Counter, on reaching a final phase | `runbook`, `phase`, `reason`, `mode`, `source` |
-| `bookrunner_execution_duration_seconds` | Histogram, from `startedAt` to `finishedAt` | `runbook`, `mode` |
+| `bookrunner_execution_duration_seconds` | Histogram, from `startedAt` to `finishedAt`. Buckets run from 1 second to 24 hours | `runbook`, `mode` |
 | `bookrunner_execution_last_failure_timestamp_seconds` | Gauge | `runbook` |
-| `bookrunner_cleanup_blocked` | Gauge, runs whose pod cannot be confirmed as stopped | none |
+| `bookrunner_cleanup_blocked` | Gauge, number of runs whose pod cannot be confirmed as stopped | none |
 | `bookrunner_trigger_alerts_total` | Counter | `source`, `route`, `result` |
 | `bookrunner_trigger_routes_valid` | Gauge, 1 or 0 for the latest route file | none |
 
@@ -500,6 +512,7 @@ Nothing here blocks development.
 - The failure alert uses a timestamp because `increase()` misses the first failure of a new series.
 - To catch the first refusal, the trigger service sets the `refused` counter of each route to 0 when it loads the routes.
 - All four alerts carry the label `bookrunner_internal: "true"`. The trigger service ignores such alerts, so Bookrunner can never start a runbook because of its own failure.
+- When the Prometheus Operator CRDs are present, the chart installs a `PrometheusRule` and `ServiceMonitor`s for the controller and trigger. kube-prometheus-stack needs matching labels in `prometheus.labels`. Without those CRDs, the same rules stay in ConfigMap `bookrunner-alerts`.
 
 **Audit log**
 

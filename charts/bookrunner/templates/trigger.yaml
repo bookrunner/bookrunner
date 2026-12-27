@@ -33,6 +33,14 @@ spec:
               containerPort: 8081
             - name: metrics
               containerPort: 9090
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8081
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8081
           volumeMounts:
             - name: routes
               mountPath: /etc/bookrunner/routes
@@ -68,6 +76,8 @@ kind: Service
 metadata:
   name: bookrunner-trigger
   namespace: bookrunner-system
+  labels:
+    app: bookrunner-trigger
 spec:
   selector:
     app: bookrunner-trigger
@@ -75,3 +85,6 @@ spec:
     - name: webhook
       port: 8080
       targetPort: 8080
+    - name: metrics
+      port: 9090
+      targetPort: 9090

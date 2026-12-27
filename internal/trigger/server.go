@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -29,6 +30,7 @@ const (
 	resultMissingValue = "missing_value"
 	resultRefused      = "refused"
 	resultError        = "error"
+	maxRequestBytes    = 1 << 20
 )
 
 // Server is the Alertmanager webhook.
@@ -128,8 +130,14 @@ func (s *Server) handleAlertRequest(w http.ResponseWriter, r *http.Request, expl
 		return
 	}
 	s.ReloadIfChanged()
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, "invalid body", http.StatusBadRequest)
 		return
 	}

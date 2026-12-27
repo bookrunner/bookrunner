@@ -10,6 +10,7 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 )
 
@@ -64,8 +65,13 @@ func Setup(mgr ctrl.Manager, opts Options) error {
 // ManagerOptions returns default manager options for the controller process.
 func ManagerOptions(opts Options) ctrl.Options {
 	return ctrl.Options{
-		Scheme:                  NewScheme(),
-		Metrics:                 metricsserver.Options{BindAddress: ":9090"},
+		Scheme:  NewScheme(),
+		Metrics: metricsserver.Options{BindAddress: ":9090"},
+		Cache: cache.Options{
+			DefaultNamespaces: map[string]cache.Config{
+				NamespaceRunbooks: {},
+			},
+		},
 		HealthProbeBindAddress:  ":8081",
 		LeaderElection:          opts.EnableLeaderElection,
 		LeaderElectionID:        leaderElectionID,

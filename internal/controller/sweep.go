@@ -69,6 +69,25 @@ func (m *Maintenance) deleteExpired(ctx context.Context) error {
 }
 
 func (m *Maintenance) sweep(ctx context.Context) error {
+	labels := client.MatchingLabels{labelManagedBy: managedByValue}
+
+	var sas corev1.ServiceAccountList
+	if err := m.reader().List(ctx, &sas, client.InNamespace(NamespaceRunbooks), labels); err != nil {
+		return err
+	}
+	var cms corev1.ConfigMapList
+	if err := m.reader().List(ctx, &cms, client.InNamespace(NamespaceRunbooks), labels); err != nil {
+		return err
+	}
+	var jobs batchv1.JobList
+	if err := m.reader().List(ctx, &jobs, client.InNamespace(NamespaceRunbooks), labels); err != nil {
+		return err
+	}
+	var bindings rbacv1.RoleBindingList
+	if err := m.reader().List(ctx, &bindings, labels); err != nil {
+		return err
+	}
+
 	alive := map[string]struct{}{}
 	var executions v1alpha1.RunbookExecutionList
 	if err := m.reader().List(ctx, &executions, client.InNamespace(NamespaceRunbooks)); err != nil {
@@ -77,41 +96,21 @@ func (m *Maintenance) sweep(ctx context.Context) error {
 	for _, exec := range executions.Items {
 		alive[string(exec.UID)] = struct{}{}
 	}
-	labels := client.MatchingLabels{labelManagedBy: managedByValue}
 
-	var sas corev1.ServiceAccountList
-	if err := m.reader().List(ctx, &sas, client.InNamespace(NamespaceRunbooks), labels); err != nil {
-		return err
-	}
 	for i := range sas.Items {
 		if leftover(sas.Items[i].Name, alive) {
 			_ = m.Delete(ctx, &sas.Items[i])
 		}
-	}
-
-	var cms corev1.ConfigMapList
-	if err := m.reader().List(ctx, &cms, client.InNamespace(NamespaceRunbooks), labels); err != nil {
-		return err
 	}
 	for i := range cms.Items {
 		if leftover(cms.Items[i].Name, alive) {
 			_ = m.Delete(ctx, &cms.Items[i])
 		}
 	}
-
-	var jobs batchv1.JobList
-	if err := m.reader().List(ctx, &jobs, client.InNamespace(NamespaceRunbooks), labels); err != nil {
-		return err
-	}
 	for i := range jobs.Items {
 		if leftover(jobs.Items[i].Name, alive) {
 			_ = m.Delete(ctx, &jobs.Items[i])
 		}
-	}
-
-	var bindings rbacv1.RoleBindingList
-	if err := m.reader().List(ctx, &bindings, labels); err != nil {
-		return err
 	}
 	for i := range bindings.Items {
 		if leftover(bindings.Items[i].Name, alive) {

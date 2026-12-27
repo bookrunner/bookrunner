@@ -89,6 +89,30 @@ func (r *ExecutionReconciler) takeLock(ctx context.Context, exec *v1alpha1.Runbo
 	return true, nil
 }
 
+func (r *ExecutionReconciler) releaseOtherLocks(ctx context.Context, exec *v1alpha1.RunbookExecution, keep v1alpha1.Target) error {
+	var leases coordinationv1.LeaseList
+	if err := r.reader().List(ctx, &leases, client.InNamespace(NamespaceRunbooks)); err != nil {
+		return err
+	}
+	keepName := ""
+	if keep.Namespace != "" {
+		keepName = leaseName(keep)
+	}
+	for i := range leases.Items {
+		lease := &leases.Items[i]
+		if lease.Spec.HolderIdentity == nil || *lease.Spec.HolderIdentity != string(exec.UID) {
+			continue
+		}
+		if lease.Name == keepName {
+			continue
+		}
+		if err := r.Delete(ctx, lease); err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+	}
+	return nil
+}
+
 func (r *ExecutionReconciler) releaseLock(ctx context.Context, exec *v1alpha1.RunbookExecution, target v1alpha1.Target) error {
 	var lease coordinationv1.Lease
 	err := r.reader().Get(ctx, types.NamespacedName{Namespace: NamespaceRunbooks, Name: leaseName(target)}, &lease)

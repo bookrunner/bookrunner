@@ -183,6 +183,45 @@ func TestImagePullFailureLeavesStartedAtEmpty(t *testing.T) {
 	}
 }
 
+func TestJobBackoffFailureReleasesLock(t *testing.T) {
+	ctx := context.Background()
+	ensureRole(t, ctx)
+	rb := sampleRunbook(unique("backoff"), v1alpha1.ModeAuto, "echo RB_DRY_RUN")
+	createRunbook(t, ctx, rb)
+	waitReady(t, ctx, rb.Name, metav1.ConditionTrue, reasonReady)
+
+	exec := sampleExecution(unique("ex-backoff"), rb.Name, map[string]v1alpha1.ParamValue{"RB_NAMESPACE": "default", "RB_NAME": "backoff"})
+	if err := testClient.Create(ctx, exec); err != nil {
+		t.Fatal(err)
+	}
+	job := waitJob(t, ctx, exec.Name)
+	createRunningPod(t, ctx, exec, job.Name)
+	waitFor(t, 10*time.Second, func() bool {
+		var current v1alpha1.RunbookExecution
+		if err := testClient.Get(ctx, types.NamespacedName{Namespace: NamespaceRunbooks, Name: exec.Name}, &current); err != nil {
+			return false
+		}
+		return current.Status.StartedAt != nil
+	})
+	if err := testClient.Delete(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: job.Name, Namespace: NamespaceRunbooks}}); err != nil {
+		t.Fatal(err)
+	}
+	markJobFailed(t, ctx, job.Name, "BackoffLimitExceeded")
+	got := waitPhase(t, ctx, exec.Name, v1alpha1.PhaseFailed)
+	if got.Status.Reason != reasonScriptFailed {
+		t.Fatalf("reason = %s", got.Status.Reason)
+	}
+	waitGone(t, ctx, exec)
+
+	next := sampleExecution(unique("ex-backoff-next"), rb.Name, map[string]v1alpha1.ParamValue{"RB_NAMESPACE": "default", "RB_NAME": "backoff"})
+	if err := testClient.Create(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	nextJob := waitJob(t, ctx, next.Name)
+	finishPod(t, ctx, next, nextJob.Name, 0, "ok")
+	waitPhase(t, ctx, next.Name, v1alpha1.PhaseSucceeded)
+}
+
 func TestTimeoutAfterStart(t *testing.T) {
 	ctx := context.Background()
 	ensureRole(t, ctx)
@@ -235,6 +274,116 @@ func TestRejectedInvalidParamsAndProtectedNamespace(t *testing.T) {
 	if got.Status.Reason != "OutOfScope" {
 		t.Fatalf("reason = %s", got.Status.Reason)
 	}
+}
+
+func TestTransientJobCreateErrorRetries(t *testing.T) {
+	ctx := context.Background()
+	env := &envtest.Environment{
+		CRDDirectoryPaths:     []string{"../../config/crd/bases"},
+		ErrorIfCRDPathMissing: true,
+	}
+	cfg, err := env.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = env.Stop() })
+	c, err := client.New(cfg, client.Options{Scheme: NewScheme()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureTestNamespaces(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Create(ctx, sampleRole()); err != nil {
+		t.Fatal(err)
+	}
+	rb := sampleRunbook("jobretry", v1alpha1.ModeDryRun, "echo RB_DRY_RUN")
+	if err := c.Create(ctx, rb); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&RunbookReconciler{Client: c, APIReader: c}).Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: NamespaceRunbooks, Name: rb.Name}}); err != nil {
+		t.Fatal(err)
+	}
+	exec := sampleExecution("ex-jobretry", rb.Name, defaultParams())
+	if err := c.Create(ctx, exec); err != nil {
+		t.Fatal(err)
+	}
+	flaky := &flakyJobClient{Client: c}
+	reconciler := &ExecutionReconciler{Client: flaky, APIReader: c, AccessTimeout: 5 * time.Second}
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: NamespaceRunbooks, Name: exec.Name}})
+		if err != nil && !flaky.failed {
+			t.Fatal(err)
+		}
+		var current v1alpha1.RunbookExecution
+		if err := c.Get(ctx, types.NamespacedName{Namespace: NamespaceRunbooks, Name: exec.Name}, &current); err != nil {
+			t.Fatal(err)
+		}
+		if current.Status.Phase == v1alpha1.PhaseFailed {
+			t.Fatalf("transient create error ended the run: %s", current.Status.Reason)
+		}
+		if current.Status.JobName != "" {
+			var job batchv1.Job
+			if err := c.Get(ctx, types.NamespacedName{Namespace: NamespaceRunbooks, Name: current.Status.JobName}, &job); err == nil {
+				return
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("job was not created after a transient error")
+}
+
+func TestTransientClusterRoleReadRetries(t *testing.T) {
+	ctx := context.Background()
+	env := &envtest.Environment{
+		CRDDirectoryPaths:     []string{"../../config/crd/bases"},
+		ErrorIfCRDPathMissing: true,
+	}
+	cfg, err := env.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = env.Stop() })
+	c, err := client.New(cfg, client.Options{Scheme: NewScheme()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureTestNamespaces(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Create(ctx, sampleRole()); err != nil {
+		t.Fatal(err)
+	}
+	rb := sampleRunbook("roleretry", v1alpha1.ModeDryRun, "echo RB_DRY_RUN")
+	if err := c.Create(ctx, rb); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&RunbookReconciler{Client: c, APIReader: c}).Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: NamespaceRunbooks, Name: rb.Name}}); err != nil {
+		t.Fatal(err)
+	}
+	exec := sampleExecution("ex-roleretry", rb.Name, defaultParams())
+	if err := c.Create(ctx, exec); err != nil {
+		t.Fatal(err)
+	}
+	reader := &flakyRoleReader{Reader: c}
+	reconciler := &ExecutionReconciler{Client: c, APIReader: reader, AccessTimeout: 5 * time.Second}
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		_, _ = reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: NamespaceRunbooks, Name: exec.Name}})
+		var current v1alpha1.RunbookExecution
+		if err := c.Get(ctx, types.NamespacedName{Namespace: NamespaceRunbooks, Name: exec.Name}, &current); err != nil {
+			t.Fatal(err)
+		}
+		if current.Status.Phase == v1alpha1.PhaseRejected {
+			t.Fatalf("transient ClusterRole read rejected the run: %s", current.Status.Message)
+		}
+		if current.Status.JobName != "" {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("execution did not continue after a transient ClusterRole read")
 }
 
 func TestJobCreationFailed(t *testing.T) {
@@ -305,6 +454,32 @@ func (c failJobClient) Create(ctx context.Context, obj client.Object, opts ...cl
 		return apierrors.NewForbidden(batchv1.Resource("jobs"), obj.GetName(), fmt.Errorf("refused"))
 	}
 	return c.Client.Create(ctx, obj, opts...)
+}
+
+type flakyJobClient struct {
+	client.Client
+	failed bool
+}
+
+func (c *flakyJobClient) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if _, ok := obj.(*batchv1.Job); ok && !c.failed {
+		c.failed = true
+		return apierrors.NewTimeoutError("temporary", 1)
+	}
+	return c.Client.Create(ctx, obj, opts...)
+}
+
+type flakyRoleReader struct {
+	client.Reader
+	failed bool
+}
+
+func (r *flakyRoleReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*rbacv1.ClusterRole); ok && !r.failed {
+		r.failed = true
+		return apierrors.NewTimeoutError("temporary", 1)
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
 }
 
 func ensureRole(t *testing.T, ctx context.Context) {
@@ -428,6 +603,31 @@ func createRunningPod(t *testing.T, ctx context.Context, exec *v1alpha1.RunbookE
 		State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.Now()}},
 	}}
 	if err := testClient.Status().Update(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func markJobFailed(t *testing.T, ctx context.Context, jobName, reason string) {
+	t.Helper()
+	var job batchv1.Job
+	if err := testClient.Get(ctx, types.NamespacedName{Namespace: NamespaceRunbooks, Name: jobName}, &job); err != nil {
+		t.Fatal(err)
+	}
+	now := metav1.Now()
+	job.Status.StartTime = &now
+	job.Status.Conditions = []batchv1.JobCondition{
+		{
+			Type:   batchv1.JobFailureTarget,
+			Status: corev1.ConditionTrue,
+			Reason: reason,
+		},
+		{
+			Type:   batchv1.JobFailed,
+			Status: corev1.ConditionTrue,
+			Reason: reason,
+		},
+	}
+	if err := testClient.Status().Update(ctx, &job); err != nil {
 		t.Fatal(err)
 	}
 }

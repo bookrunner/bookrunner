@@ -31,10 +31,14 @@ CRDs and services are separate charts. Routes and the webhook token are not part
 
 ```bash
 helm upgrade --install bookrunner-crds charts/bookrunner-crds
+helm upgrade --install bookrunner charts/bookrunner
 kubectl -n bookrunner-system create secret generic bookrunner-webhook-token --from-literal=token=...
 kubectl apply -f routes-configmap.yaml
-helm upgrade --install bookrunner charts/bookrunner
 ```
+
+The chart creates the `runbooks` and `bookrunner-system` namespaces. Create the token Secret and routes ConfigMap after that install, once `bookrunner-system` exists. The trigger starts after those two objects are present.
+
+If the cluster has the Prometheus Operator CRDs, the chart also installs a `PrometheusRule` and `ServiceMonitor`s. Set `prometheus.labels` to the labels kube-prometheus-stack selects, for example `release: kube-prometheus-stack`.
 
 Sample runbooks and executions are in `specs/sample-runbooks.yaml` and `specs/sample-executions.yaml`. On kind, `requestedBy` is `kubernetes-admin`. Check the local user with `kubectl auth whoami`.
 

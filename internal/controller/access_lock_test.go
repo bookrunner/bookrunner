@@ -9,6 +9,7 @@ import (
 	"github.com/bookrunner/bookrunner/api/v1alpha1"
 	authzv1 "k8s.io/api/authorization/v1"
 	batchv1 "k8s.io/api/batch/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -54,7 +55,7 @@ func TestTemporaryAccountIsBoundOnlyInTargetNamespace(t *testing.T) {
 		return apierrors.IsNotFound(err)
 	})
 	var binding rbacv1.RoleBinding
-	if err := testClient.Get(ctx, types.NamespacedName{Namespace: "default", Name: sa}, &binding); !apierrors.IsNotFound(err) {
+	if err := testReader.Get(ctx, types.NamespacedName{Namespace: "default", Name: sa}, &binding); !apierrors.IsNotFound(err) {
 		t.Fatalf("RoleBinding leftover: %v", err)
 	}
 }
@@ -332,6 +333,311 @@ func TestLimitCountsFinishedRun(t *testing.T) {
 	}
 }
 
+func TestSuspendDuringPreparingAccessCleansUp(t *testing.T) {
+	ctx := context.Background()
+	env := &envtest.Environment{
+		CRDDirectoryPaths:     []string{"../../config/crd/bases"},
+		ErrorIfCRDPathMissing: true,
+	}
+	cfg, err := env.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = env.Stop() })
+	c, err := client.New(cfg, client.Options{Scheme: NewScheme()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureTestNamespaces(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Create(ctx, sampleRole()); err != nil {
+		t.Fatal(err)
+	}
+	rb := sampleRunbook("suspend-access", v1alpha1.ModeDryRun, "echo RB_DRY_RUN")
+	if err := c.Create(ctx, rb); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&RunbookReconciler{Client: c, APIReader: c}).Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: NamespaceRunbooks, Name: rb.Name}}); err != nil {
+		t.Fatal(err)
+	}
+	exec := sampleExecution("ex-suspend-access", rb.Name, defaultParams())
+	if err := c.Create(ctx, exec); err != nil {
+		t.Fatal(err)
+	}
+	reconciler := &ExecutionReconciler{Client: denySARClient{Client: c}, APIReader: c, AccessTimeout: 30 * time.Second}
+	deadline := time.Now().Add(10 * time.Second)
+	var current v1alpha1.RunbookExecution
+	for time.Now().Before(deadline) {
+		if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: NamespaceRunbooks, Name: exec.Name}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Get(ctx, types.NamespacedName{Namespace: NamespaceRunbooks, Name: exec.Name}, &current); err != nil {
+			t.Fatal(err)
+		}
+		if current.Status.Reason == reasonPreparingAccess {
+			var sa corev1.ServiceAccount
+			if err := c.Get(ctx, types.NamespacedName{Namespace: NamespaceRunbooks, Name: objectName(string(current.UID))}, &sa); err == nil {
+				break
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if current.Status.Reason != reasonPreparingAccess {
+		t.Fatalf("reason = %s", current.Status.Reason)
+	}
+	name := objectName(string(current.UID))
+	var binding rbacv1.RoleBinding
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "default", Name: name}, &binding); err != nil {
+		t.Fatalf("RoleBinding should exist during PreparingAccess: %v", err)
+	}
+
+	if err := c.Get(ctx, types.NamespacedName{Namespace: NamespaceRunbooks, Name: rb.Name}, rb); err != nil {
+		t.Fatal(err)
+	}
+	rb.Spec.Suspended = true
+	if err := c.Update(ctx, rb); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&RunbookReconciler{Client: c, APIReader: c}).Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: NamespaceRunbooks, Name: rb.Name}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: NamespaceRunbooks, Name: exec.Name}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: NamespaceRunbooks, Name: exec.Name}, &current); err != nil {
+		t.Fatal(err)
+	}
+	if current.Status.Phase != v1alpha1.PhaseRejected || current.Status.Reason != "Suspended" {
+		t.Fatalf("got %s/%s", current.Status.Phase, current.Status.Reason)
+	}
+	var sa corev1.ServiceAccount
+	if err := c.Get(ctx, types.NamespacedName{Namespace: NamespaceRunbooks, Name: name}, &sa); !apierrors.IsNotFound(err) {
+		t.Fatalf("service account leftover: %v", err)
+	}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "default", Name: name}, &binding); !apierrors.IsNotFound(err) {
+		t.Fatalf("RoleBinding leftover: %v", err)
+	}
+	var leases coordinationv1.LeaseList
+	if err := c.List(ctx, &leases, client.InNamespace(NamespaceRunbooks)); err != nil {
+		t.Fatal(err)
+	}
+	for _, lease := range leases.Items {
+		if lease.Spec.HolderIdentity != nil && *lease.Spec.HolderIdentity == string(current.UID) {
+			t.Fatalf("lock leftover: %s", lease.Name)
+		}
+	}
+}
+
+func TestRoleChangeDuringPreparationRebinds(t *testing.T) {
+	ctx := context.Background()
+	env := &envtest.Environment{
+		CRDDirectoryPaths:     []string{"../../config/crd/bases"},
+		ErrorIfCRDPathMissing: true,
+	}
+	cfg, err := env.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = env.Stop() })
+	c, err := client.New(cfg, client.Options{Scheme: NewScheme()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureTestNamespaces(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Create(ctx, sampleRole()); err != nil {
+		t.Fatal(err)
+	}
+	other := sampleRole()
+	other.Name = "rb-other"
+	if err := c.Create(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	rb := sampleRunbook("role-change", v1alpha1.ModeDryRun, "echo RB_DRY_RUN")
+	if err := c.Create(ctx, rb); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&RunbookReconciler{Client: c, APIReader: c}).Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: NamespaceRunbooks, Name: rb.Name}}); err != nil {
+		t.Fatal(err)
+	}
+	exec := sampleExecution("ex-role-change", rb.Name, defaultParams())
+	if err := c.Create(ctx, exec); err != nil {
+		t.Fatal(err)
+	}
+	reconciler := &ExecutionReconciler{Client: denySARClient{Client: c}, APIReader: c, AccessTimeout: 30 * time.Second}
+	var current v1alpha1.RunbookExecution
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: NamespaceRunbooks, Name: exec.Name}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Get(ctx, types.NamespacedName{Namespace: NamespaceRunbooks, Name: exec.Name}, &current); err != nil {
+			t.Fatal(err)
+		}
+		var binding rbacv1.RoleBinding
+		if current.Status.Reason == reasonPreparingAccess && c.Get(ctx, types.NamespacedName{Namespace: "default", Name: objectName(string(current.UID))}, &binding) == nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: NamespaceRunbooks, Name: rb.Name}, rb); err != nil {
+		t.Fatal(err)
+	}
+	rb.Spec.Job.ClusterRoleName = "rb-other"
+	if err := c.Update(ctx, rb); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&RunbookReconciler{Client: c, APIReader: c}).Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: NamespaceRunbooks, Name: rb.Name}}); err != nil {
+		t.Fatal(err)
+	}
+	ready := &ExecutionReconciler{Client: c, APIReader: c, AccessTimeout: 5 * time.Second}
+	deadline = time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := ready.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: NamespaceRunbooks, Name: exec.Name}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Get(ctx, types.NamespacedName{Namespace: NamespaceRunbooks, Name: exec.Name}, &current); err != nil {
+			t.Fatal(err)
+		}
+		if current.Status.JobName != "" {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if current.Status.Resolved == nil || current.Status.Resolved.ClusterRoleName != "rb-other" {
+		t.Fatalf("resolved = %+v", current.Status.Resolved)
+	}
+	var binding rbacv1.RoleBinding
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "default", Name: objectName(string(current.UID))}, &binding); err != nil {
+		t.Fatal(err)
+	}
+	if binding.RoleRef.Name != "rb-other" {
+		t.Fatalf("bound role = %s", binding.RoleRef.Name)
+	}
+}
+
+func TestTargetChangeRelocks(t *testing.T) {
+	ctx := context.Background()
+	env := &envtest.Environment{
+		CRDDirectoryPaths:     []string{"../../config/crd/bases"},
+		ErrorIfCRDPathMissing: true,
+	}
+	cfg, err := env.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = env.Stop() })
+	c, err := client.New(cfg, client.Options{Scheme: NewScheme()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureTestNamespaces(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Create(ctx, sampleRole()); err != nil {
+		t.Fatal(err)
+	}
+	rb := sampleRunbook("target-change", v1alpha1.ModeDryRun, "echo RB_DRY_RUN")
+	if err := c.Create(ctx, rb); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&RunbookReconciler{Client: c, APIReader: c}).Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: NamespaceRunbooks, Name: rb.Name}}); err != nil {
+		t.Fatal(err)
+	}
+	exec := sampleExecution("ex-target-change", rb.Name, defaultParams())
+	if err := c.Create(ctx, exec); err != nil {
+		t.Fatal(err)
+	}
+	reconciler := &ExecutionReconciler{Client: denySARClient{Client: c}, APIReader: c, AccessTimeout: 30 * time.Second}
+	var current v1alpha1.RunbookExecution
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: NamespaceRunbooks, Name: exec.Name}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Get(ctx, types.NamespacedName{Namespace: NamespaceRunbooks, Name: exec.Name}, &current); err != nil {
+			t.Fatal(err)
+		}
+		if current.Status.Reason == reasonPreparingAccess {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	oldLock := leaseName(v1alpha1.Target{Namespace: "default", Kind: "Deployment", Name: "demo"})
+	var lease coordinationv1.Lease
+	if err := c.Get(ctx, types.NamespacedName{Namespace: NamespaceRunbooks, Name: oldLock}, &lease); err != nil {
+		t.Fatalf("original lock missing: %v", err)
+	}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: NamespaceRunbooks, Name: rb.Name}, rb); err != nil {
+		t.Fatal(err)
+	}
+	next := "other"
+	rb.Spec.Params[1].Default = &next
+	if err := c.Update(ctx, rb); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&RunbookReconciler{Client: c, APIReader: c}).Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: NamespaceRunbooks, Name: rb.Name}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: NamespaceRunbooks, Name: exec.Name}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: NamespaceRunbooks, Name: oldLock}, &lease); !apierrors.IsNotFound(err) {
+		t.Fatalf("old lock still held: %v", err)
+	}
+	ready := &ExecutionReconciler{Client: c, APIReader: c, AccessTimeout: 5 * time.Second}
+	deadline = time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := ready.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: NamespaceRunbooks, Name: exec.Name}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Get(ctx, types.NamespacedName{Namespace: NamespaceRunbooks, Name: exec.Name}, &current); err != nil {
+			t.Fatal(err)
+		}
+		if current.Status.Resolved != nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if current.Status.Resolved == nil || current.Status.Resolved.Target.Name != "other" {
+		t.Fatalf("resolved = %+v", current.Status.Resolved)
+	}
+	newLock := leaseName(v1alpha1.Target{Namespace: "default", Kind: "Deployment", Name: "other"})
+	if err := c.Get(ctx, types.NamespacedName{Namespace: NamespaceRunbooks, Name: newLock}, &lease); err != nil {
+		t.Fatalf("new lock missing: %v", err)
+	}
+}
+
+func TestResourceNamesRoleCanStart(t *testing.T) {
+	ctx := context.Background()
+	ensureRole(t, ctx)
+	role := &rbacv1.ClusterRole{
+		ObjectMeta: metav1.ObjectMeta{Name: "rb-named"},
+		Rules: []rbacv1.PolicyRule{{
+			APIGroups:     []string{""},
+			Resources:     []string{"pods"},
+			ResourceNames: []string{"demo"},
+			Verbs:         []string{"get"},
+		}},
+	}
+	if err := testClient.Create(ctx, role); err != nil && !apierrors.IsAlreadyExists(err) {
+		t.Fatal(err)
+	}
+	rb := sampleRunbook(unique("named"), v1alpha1.ModeDryRun, "echo RB_DRY_RUN")
+	rb.Spec.Job.ClusterRoleName = role.Name
+	createRunbook(t, ctx, rb)
+	waitReady(t, ctx, rb.Name, metav1.ConditionTrue, reasonReady)
+	exec := sampleExecution(unique("ex-named"), rb.Name, defaultParams())
+	if err := testClient.Create(ctx, exec); err != nil {
+		t.Fatal(err)
+	}
+	job := waitJob(t, ctx, exec.Name)
+	finishPod(t, ctx, exec, job.Name, 0, "ok")
+	waitPhase(t, ctx, exec.Name, v1alpha1.PhaseSucceeded)
+}
+
 func TestAccessSetupFailedCreatesNoJob(t *testing.T) {
 	ctx := context.Background()
 	env := &envtest.Environment{
@@ -471,7 +777,7 @@ func waitGone(t *testing.T, ctx context.Context, exec *v1alpha1.RunbookExecution
 		return apierrors.IsNotFound(err)
 	})
 	var binding rbacv1.RoleBinding
-	if err := testClient.Get(ctx, types.NamespacedName{Namespace: "default", Name: name}, &binding); !apierrors.IsNotFound(err) {
+	if err := testReader.Get(ctx, types.NamespacedName{Namespace: "default", Name: name}, &binding); !apierrors.IsNotFound(err) {
 		t.Fatalf("RoleBinding leftover: %v", err)
 	}
 }
@@ -486,6 +792,18 @@ func finishExistingOrStop(t *testing.T, ctx context.Context, exec *v1alpha1.Runb
 	stopPod(t, ctx, jobName)
 	markDeadline(t, ctx, jobName)
 	waitPhase(t, ctx, exec.Name, v1alpha1.PhaseFailed)
+}
+
+type denySARClient struct {
+	client.Client
+}
+
+func (c denySARClient) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if sar, ok := obj.(*authzv1.SubjectAccessReview); ok {
+		sar.Status.Allowed = false
+		return nil
+	}
+	return c.Client.Create(ctx, obj, opts...)
 }
 
 type failBindingClient struct {

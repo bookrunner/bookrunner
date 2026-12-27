@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/bookrunner/bookrunner/api/v1alpha1"
@@ -83,11 +84,17 @@ func (r *ExecutionReconciler) start(ctx context.Context, exec *v1alpha1.RunbookE
 		return ctrl.Result{}, err
 	}
 	if !held {
+		if err := r.releaseOtherLocks(ctx, exec, pre.ResolvedTarget); err != nil {
+			return ctrl.Result{}, err
+		}
 		return r.writeEvaluation(ctx, exec, rules.Result{
 			Phase:   v1alpha1.PhasePending,
 			Reason:  rules.ReasonWaitingForLock,
 			Message: "another execution holds the target lock",
 		})
+	}
+	if err := r.releaseOtherLocks(ctx, exec, pre.ResolvedTarget); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	in, rb, err := r.facts(ctx, exec, true)
@@ -101,11 +108,24 @@ func (r *ExecutionReconciler) start(ctx context.Context, exec *v1alpha1.RunbookE
 		}
 		return r.writeEvaluation(ctx, exec, result)
 	}
+	if result.ResolvedTarget != pre.ResolvedTarget {
+		if err := r.releaseAfterAbort(ctx, exec, result.ResolvedTarget, pre.ResolvedTarget); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
 
 	if rb != nil {
 		if err := r.recheckClusterRole(ctx, rb); err != nil {
+			if retryableAPIError(err) {
+				return ctrl.Result{}, err
+			}
+			message := err.Error()
+			if apierrors.IsNotFound(err) {
+				message = fmt.Sprintf("ClusterRole %s was not found", rb.Spec.Job.ClusterRoleName)
+			}
 			_ = r.releaseAfterAbort(ctx, exec, result.ResolvedTarget, pre.ResolvedTarget)
-			return r.failStart(ctx, exec, rules.ReasonRunbookNotReady, err.Error())
+			return r.failStart(ctx, exec, rules.ReasonRunbookNotReady, message)
 		}
 	}
 
@@ -166,12 +186,19 @@ func (r *ExecutionReconciler) start(ctx context.Context, exec *v1alpha1.RunbookE
 		return ctrl.Result{}, err
 	}
 
-	job, err := buildJob(exec, rb, result.ResolvedParams, r.jobResources())
+	return r.createResolvedJob(ctx, exec, rb, result.ResolvedParams)
+}
+
+func (r *ExecutionReconciler) createResolvedJob(ctx context.Context, exec *v1alpha1.RunbookExecution, rb *v1alpha1.Runbook, params map[string]string) (ctrl.Result, error) {
+	job, err := buildJob(exec, rb, params, r.jobResources())
 	if err != nil {
 		return r.beginFinish(ctx, exec, v1alpha1.PhaseFailed, reasonJobCreationFailed, err.Error(), nil)
 	}
 	if err := r.Create(ctx, job); err != nil && !apierrors.IsAlreadyExists(err) {
-		return r.beginFinish(ctx, exec, v1alpha1.PhaseFailed, reasonJobCreationFailed, err.Error(), nil)
+		if refusedJobCreate(err) {
+			return r.beginFinish(ctx, exec, v1alpha1.PhaseFailed, reasonJobCreationFailed, err.Error(), nil)
+		}
+		return ctrl.Result{}, err
 	}
 
 	exec.Status.Phase = v1alpha1.PhaseRunning
@@ -191,9 +218,6 @@ func (r *ExecutionReconciler) observeJob(ctx context.Context, exec *v1alpha1.Run
 	var job batchv1.Job
 	err := r.reader().Get(ctx, types.NamespacedName{Namespace: exec.Namespace, Name: exec.Status.JobName}, &job)
 	if apierrors.IsNotFound(err) {
-		if exec.Status.Phase == v1alpha1.PhasePending && exec.Status.Reason == reasonStarting {
-			return r.handleMissingJob(ctx, exec)
-		}
 		return r.handleMissingJob(ctx, exec)
 	}
 	if err != nil {
@@ -242,6 +266,23 @@ func (r *ExecutionReconciler) observeJob(ctx context.Context, exec *v1alpha1.Run
 		phase, reason := phaseForExit(*outcome.exitCode)
 		return r.beginFinish(ctx, exec, phase, reason, outcome.message, outcome.exitCode)
 	}
+	if outcome.jobFailed {
+		if exec.Status.StartedAt != nil || outcome.started {
+			message := "the Job failed after the script started"
+			if outcome.failReason != "" {
+				message = "the Job failed after the script started: " + outcome.failReason
+			}
+			return r.beginFinish(ctx, exec, v1alpha1.PhaseFailed, reasonScriptFailed, message, outcome.exitCode)
+		}
+		if exec.Annotations[annotationImagePull] == "true" || outcome.imagePull {
+			return r.beginFinish(ctx, exec, v1alpha1.PhaseFailed, reasonImagePullFailed, "the image could not be pulled", nil)
+		}
+		message := "the Job failed before the script started"
+		if outcome.failReason != "" {
+			message = "the Job failed before the script started: " + outcome.failReason
+		}
+		return r.beginFinish(ctx, exec, v1alpha1.PhaseFailed, reasonPodNotStarted, message, nil)
+	}
 	if exec.Status.Phase == v1alpha1.PhasePending {
 		exec.Status.Phase = v1alpha1.PhaseRunning
 		exec.Status.Reason = reasonJobCreated
@@ -260,10 +301,47 @@ func (r *ExecutionReconciler) handleMissingJob(ctx context.Context, exec *v1alph
 			namedAt = parsed
 		}
 	}
+	if exec.Status.Reason == reasonStarting && r.now().Sub(namedAt) < jobMissingGrace {
+		return r.retryStartingJob(ctx, exec)
+	}
 	if r.now().Sub(namedAt) < jobMissingGrace {
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 	return r.beginFinish(ctx, exec, v1alpha1.PhaseFailed, reasonJobMissing, "the Job is missing and will not be created again", nil)
+}
+
+func (r *ExecutionReconciler) retryStartingJob(ctx context.Context, exec *v1alpha1.RunbookExecution) (ctrl.Result, error) {
+	if exec.Status.Resolved == nil {
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
+	rb := runbookFromResolved(exec)
+	var current v1alpha1.Runbook
+	err := r.reader().Get(ctx, types.NamespacedName{Namespace: exec.Namespace, Name: exec.Spec.RunbookRef}, &current)
+	if err == nil {
+		rb.Spec.Job.ImagePullSecrets = current.Spec.Job.ImagePullSecrets
+	} else if !apierrors.IsNotFound(err) {
+		return ctrl.Result{}, err
+	}
+	params := map[string]string{}
+	for name, value := range exec.Status.Resolved.Params {
+		params[name] = string(value)
+		rb.Spec.Params = append(rb.Spec.Params, v1alpha1.Param{Name: name})
+	}
+	return r.createResolvedJob(ctx, exec, rb, params)
+}
+
+func runbookFromResolved(exec *v1alpha1.RunbookExecution) *v1alpha1.Runbook {
+	resolved := exec.Status.Resolved
+	return &v1alpha1.Runbook{
+		Spec: v1alpha1.RunbookSpec{
+			Policy: v1alpha1.Policy{Mode: resolved.Mode},
+			Job: v1alpha1.RunbookJob{
+				Image:           resolved.Image,
+				ClusterRoleName: resolved.ClusterRoleName,
+				Timeout:         resolved.Timeout,
+			},
+		},
+	}
 }
 
 func (r *ExecutionReconciler) beginFinish(ctx context.Context, exec *v1alpha1.RunbookExecution, phase, reason, message string, exitCode *int32) (ctrl.Result, error) {
@@ -298,10 +376,10 @@ func (r *ExecutionReconciler) completeFinish(ctx context.Context, exec *v1alpha1
 		return ctrl.Result{}, err
 	}
 	if !stopped {
-		cleanupBlocked.Set(1)
+		markCleanupBlocked(string(exec.UID))
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
-	cleanupBlocked.Set(0)
+	clearCleanupBlocked(string(exec.UID))
 
 	finished := metav1.NewTime(r.now())
 	exec.Status.Phase = pending.Phase
@@ -323,13 +401,16 @@ func (r *ExecutionReconciler) completeFinish(ctx context.Context, exec *v1alpha1
 }
 
 func (r *ExecutionReconciler) finishCleanup(ctx context.Context, exec *v1alpha1.RunbookExecution) (ctrl.Result, error) {
+	if err := r.cleanupAccess(ctx, exec, targetNamespace(exec)); err != nil {
+		return ctrl.Result{}, err
+	}
 	if exec.Status.Resolved != nil {
-		if err := r.cleanupAccess(ctx, exec, exec.Status.Resolved.Target.Namespace); err != nil {
-			return ctrl.Result{}, err
-		}
 		if err := r.releaseLock(ctx, exec, exec.Status.Resolved.Target); err != nil {
 			return ctrl.Result{}, err
 		}
+	}
+	if err := r.releaseHeldLocks(ctx, exec); err != nil {
+		return ctrl.Result{}, err
 	}
 	if hasFinalizer(exec) {
 		controllerutil.RemoveFinalizer(exec, finalizerCleanup)
@@ -349,10 +430,10 @@ func (r *ExecutionReconciler) cleanupDeleted(ctx context.Context, exec *v1alpha1
 		return ctrl.Result{}, err
 	}
 	if !stopped {
-		cleanupBlocked.Set(1)
+		markCleanupBlocked(string(exec.UID))
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
-	cleanupBlocked.Set(0)
+	clearCleanupBlocked(string(exec.UID))
 	if err := r.cleanupAccess(ctx, exec, targetNamespace(exec)); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -360,6 +441,9 @@ func (r *ExecutionReconciler) cleanupDeleted(ctx context.Context, exec *v1alpha1
 		if err := r.releaseLock(ctx, exec, exec.Status.Resolved.Target); err != nil {
 			return ctrl.Result{}, err
 		}
+	}
+	if err := r.releaseHeldLocks(ctx, exec); err != nil {
+		return ctrl.Result{}, err
 	}
 	if hasFinalizer(exec) {
 		controllerutil.RemoveFinalizer(exec, finalizerCleanup)
