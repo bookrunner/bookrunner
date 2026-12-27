@@ -1,0 +1,25 @@
+version: "2"
+linters:
+  enable:
+    - depguard
+  settings:
+    depguard:
+      rules:
+        trigger-isolation:
+          files:
+            - "**/cmd/trigger/**"
+            - "**/internal/trigger/**"
+          deny:
+            - pkg: github.com/bookrunner/bookrunner/internal/controller
+              desc: the trigger service must not import the controller
+            - pkg: github.com/bookrunner/bookrunner/cmd/controller
+              desc: the trigger service must not import the controller
+        controller-isolation:
+          files:
+            - "**/cmd/controller/**"
+            - "**/internal/controller/**"
+          deny:
+            - pkg: github.com/bookrunner/bookrunner/internal/trigger
+              desc: the controller must not import the trigger service
+            - pkg: github.com/bookrunner/bookrunner/cmd/trigger
+              desc: the controller must not import the trigger service

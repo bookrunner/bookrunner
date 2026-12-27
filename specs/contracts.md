@@ -1,0 +1,506 @@
+# Bookrunner: MVP contracts
+
+This file answers the design review and settles the behaviour that code depends on. If it disagrees with the design document or the development plan, this file wins. The CRD schema is in `runbook-crds.yaml`.
+
+| File | Use |
+|---|---|
+| `contracts.md` | Binding behaviour. Wins over every other file |
+| `contracts-grok.md` | Accepted defaults for gaps found in the fourth review. Used only where `contracts.md` is silent |
+| `runbook-crds.yaml` | Binding schema |
+| `development-plan.md` | Order of work and acceptance criteria |
+| `design.md` | Background and reasons. It matches this version, so it can be read, but it defines nothing (R3) |
+| `sample-runbooks.yaml`, `sample-executions.yaml` | Samples for development and tests. They assume a `kind` cluster, where the user is `kubernetes-admin`, and a running controller |
+
+The repository is public and licensed under the Apache License 2.0 (R6).
+
+IDs such as (Q9) refer to the first review, and (R1) to the second. "Must" is a requirement that needs a test.
+
+## 1. Names and sources of truth
+
+| Item | Value |
+|---|---|
+| API group and version (Q1) | `bookrunner.github.io/v1alpha1` |
+| Go module (Q1) | `github.com/bookrunner/bookrunner` |
+| Namespace for runbooks, executions and Jobs | `runbooks` |
+| Namespace for the controller and trigger service | `bookrunner-system` |
+
+- **CRD source of truth (Q1):** `runbook-crds.yaml` until chunk 1 is finished. After that, the Go types generate the CRDs. Chunk 1 is done when the generated files contain every rule in `runbook-crds.yaml`.
+- **Namespace (Q26, R8):** both resources are used only in `runbooks`. An admission policy refuses both kinds anywhere else, because the controller would ignore them.
+- **Debug UI (Q17):** not in the first release. There is no `cmd/devui`.
+
+## 2. Parameters and target
+
+**Parameters**
+
+- An execution's `params` may contain only declared names. Anything else is rejected.
+- A pattern is RE2 and must match the entire value, as if wrapped in `^(?:...)$`.
+- Defaults are checked against the pattern too.
+
+**Target substitution (Q9)**
+
+- Syntax: `$(RB_NAME)`. It may appear in `target.namespace`, `target.kind` and `target.name`, more than once and mixed with other text. It works nowhere else.
+- A placeholder for an undeclared parameter makes the Runbook `Ready=False`.
+- A placeholder whose parameter has no value makes the execution `Rejected` with `InvalidParams`.
+- After substitution, the namespace must be a valid namespace name, the name a valid object name, and the kind must match `^[A-Z][A-Za-z0-9]*$`. Otherwise the result is `InvalidParams`.
+
+The Runbook, including `target`, is therefore the same in every cluster. Only `policy` is patched.
+
+**Durations and limits**
+
+- There is no separate cooldown (Q5). `limit: { count: 1, window: 30m }` has the same effect.
+- `limit` defaults to 3 runs in 24 hours. A runbook is never unlimited (Q6).
+
+## 3. Execution lifecycle
+
+### No snapshot and no approval (Q16, Q47)
+
+A Job starts as soon as every rule passes. There is no approval step and no "accepted" state.
+
+While an execution is `Pending`, the controller always uses the current Runbook. What it reads in step 4 of the start sequence is what runs, and it is recorded in `status.resolved`. A corrected, suspended or restricted runbook therefore also affects executions that are still waiting.
+
+### Evaluation order
+
+One pure function evaluates an execution and returns the first rule that does not pass. Its order is fixed, so reasons are predictable.
+
+| # | Check | Result if it fails |
+|---|---|---|
+| 1 | The Runbook exists (Q28) | Rejected, `RunbookNotFound`, immediately |
+| 2 | The start deadline has not passed | Expired, `StartDeadlinePassed` |
+| 3a | The controller has processed the Runbook's current generation | Stays Pending, `WaitingForRunbook` |
+| 3b | The Runbook is `Ready` | Rejected, `RunbookNotReady` |
+| 4 | The Runbook is not suspended (Q46) | Rejected, `Suspended` |
+| 5 | The requester is allowed | Rejected, `RequesterNotAllowed` |
+| 6 | Parameters and target are valid | Rejected, `InvalidParams` |
+| 7 | The target namespace exists, is in scope and is not protected (R5) | Rejected, `OutOfScope` |
+| 8 | The lock on the target is free, or already held by this execution (R1) | Stays Pending, `WaitingForLock` |
+| 9 | The limit is not reached | Rejected, `LimitReached` |
+
+- **Rule 3a** passes when the `Ready` condition exists and its `observedGeneration` equals the Runbook's `metadata.generation`.
+- **Rule 7** always reads the Namespace object, even if the scope is `["*"]`. A missing namespace is rejected, not retried.
+- **Rule 8** passes for the holder, which is the execution whose UID is the Lease's `holderIdentity`. Otherwise the check after taking the lock would always fail.
+- API errors are never a rejection. The controller tries again until the deadline.
+- Changes to a Runbook must trigger a new evaluation of its Pending executions.
+
+**Start deadline (Q22):** `metadata.creationTimestamp` plus `startWithin`, or `startBefore` if that is earlier. The alert's `startsAt` plays no part.
+
+### Phases and reasons (Q23)
+
+| Phase | Reasons |
+|---|---|
+| Pending | `WaitingForRunbook`, `WaitingForLock`, `PreparingAccess`, `Starting` |
+| Running | `JobCreated` |
+| Succeeded | `Completed` |
+| Skipped | `NothingToDo` |
+| Failed | `ScriptFailed`, `Timeout`, `ImagePullFailed`, `PodNotStarted`, `AccessSetupFailed`, `JobCreationFailed`, `JobMissing` |
+| Rejected | `RunbookNotFound`, `RunbookNotReady`, `Suspended`, `RequesterNotAllowed`, `InvalidParams`, `OutOfScope`, `LimitReached` |
+| Expired | `StartDeadlinePassed` |
+
+**Pending reasons (R4)**
+
+| Reason | Written when |
+|---|---|
+| `WaitingForRunbook` | Rule 3a does not pass |
+| `WaitingForLock` | Rule 8 does not pass |
+| `PreparingAccess` | All rules pass, before the temporary objects are created (step 5) |
+| `Starting` | Together with `jobName`, before the Job is created (step 7) |
+
+The phase is empty until the controller first evaluates the execution.
+
+A final phase never changes. `Timeout` means the script had started. `PodNotStarted` means it had not, for a cause other than the image.
+
+### What is recorded (Q14, Q15)
+
+`status.resolved` holds the Runbook generation, mode, target, parameters including defaults, image reference, image ID, ClusterRole, timeout and script hash. `params` is left out if the runbook has none, so it stays optional in the CRD (R10). The requester is already in `spec.trigger`.
+
+The full script is not copied into the status. It is in the execution's immutable ConfigMap, which exists as long as the execution does. After that, the audit log has the hash and Git has the text.
+
+### Run limit (Q44, Q45)
+
+- The limit applies per Runbook and resolved target.
+- Every execution with `startedAt` set counts, whatever its result or mode. That includes exit code 10, failures and dry runs. This is intended: a dry run then shows how often `Auto` would really run.
+- It counts executions whose `startedAt` lies within the window, looking back from now.
+- **A busy target makes an execution wait. A reached limit rejects it.** Nothing else waits.
+
+There is no cooldown in the MVP. It would do nearly the same as the limit, and it would reject useful runs: if three pods of one Deployment fail together, three executions target the same Deployment, and each should get its turn.
+
+### DryRun (Q29, Q30)
+
+`DryRun` is a feature of the script, not of the controller. The controller treats both modes the same: same checks, lock, access, Job, limit and result. The only difference is one environment variable.
+
+| `policy.mode` | `RB_DRY_RUN` | The script must |
+|---|---|---|
+| `DryRun` | `true` | Check the problem, print what it would do, and change nothing |
+| `Auto` | `false` | Do its work |
+
+- `status.resolved.mode` records the mode, and `kubectl get rbx` shows it. A successful dry run is `Succeeded`, like any other run.
+- **The controller cannot enforce that a dry run changes nothing (R12).** The script has its normal permissions, in production too. For the MVP, reviewing each script is the control. A separate read-only role for dry runs can be added later without breaking anything.
+- As a safety net, the CRD refuses `mode: DryRun` if the script does not mention `RB_DRY_RUN` at all. Because `DryRun` is the default, the author of a script without support must choose `Auto` explicitly.
+
+## 4. Locking and restarts
+
+This section is the design required before chunk 5. It is accepted when the maintainer merges it (Q94).
+
+### Lock (Q42, Q48)
+
+The lock is a Kubernetes `Lease` in `runbooks`. Creating an object with a fixed name succeeds only once, so the API server decides who holds the lock. It stays correct with an outdated cache, parallel workers or two controllers that briefly both believe they are the leader.
+
+- **Key:** resolved namespace, kind and name, across all runbooks.
+- **Lease name:** `rbx-lock-` plus the first 40 hex characters of `sha256("<namespace>/<kind>/<name>")`.
+- **Holder:** `spec.holderIdentity` is the execution's UID. An annotation holds its name.
+- **No expiry by time.** A lock is taken over only if its holder no longer exists, or is in a final phase with its Job gone. Takeover deletes the Lease with its UID and resource version as preconditions, then creates a new one.
+
+Runbooks lock each other only if they use the same target. Runbooks for one workload should all target the workload, not its pods.
+
+**Order (Q43):** not guaranteed. When a lock is released, any waiting execution may take it. The others wait until their start deadline.
+
+### Replicas (Q49)
+
+Two replicas with leader election by default. Leader election avoids duplicate work. The Lease per target and the rules below provide the safety.
+
+### Start sequence
+
+All reads in this sequence go directly to the API server, not to the cache.
+
+1. Evaluate rules 1 to 7. Most rejections end here, without a lock.
+2. Add the finalizer.
+3. Take the lock.
+4. Evaluate all rules with the current Runbook and existing executions.
+5. Set reason `PreparingAccess`. Create the service account, the RoleBinding and the ConfigMap with the script.
+6. Wait until the access is active.
+7. Write `status.resolved`, `status.jobName` and reason `Starting`.
+8. Create the Job.
+9. Set the phase to `Running`. Set `startedAt` once the container has started.
+
+If the execution is rejected or expires after step 3, the end sequence removes what was created.
+
+### End sequence
+
+1. As soon as the Job has finished, delete the RoleBinding, then the service account.
+2. Wait until none of the Job's pods is still running.
+3. Write the final phase, `exitCode`, `message` and `finishedAt`.
+4. Delete the Lease.
+5. Remove the finalizer.
+
+If a pod cannot be confirmed as stopped, for example because its node is unreachable, the lock stays in place and a metric raises an alert. Starting a second run would not be safe.
+
+The result is written before the lock is released. The next execution therefore always sees it when it checks the limit.
+
+Deleting an execution during a run deletes its Job, waits for the pod to stop, and then removes the access and the lock.
+
+### Restarts (Q50)
+
+Every step can be repeated, and restarting continues from what exists:
+
+| Found after a restart | Action |
+|---|---|
+| Pending, `jobName` not set | Start sequence again. Existing objects are reused, or replaced if they no longer match |
+| Pending, `jobName` set, Job exists | Continue with step 9 |
+| `jobName` set, Job missing | Failed, `JobMissing`. **The Job is never created again** |
+| Final phase, finalizer still present | Continue the end sequence |
+
+`jobName` is written before the Job is created. A crash between the two causes a failed execution that never ran, which a person looks at. The alternative could run a script twice.
+
+The controller decides on `JobMissing` only after the Job has been missing for 60 seconds. This gives a former leader, which may still be between steps 7 and 8, time to stop.
+
+A sweep every 10 minutes deletes temporary objects whose execution no longer exists.
+
+## 5. Access and Job
+
+### Temporary objects (Q37)
+
+The service account, RoleBinding, ConfigMap and Job of an execution all have the same name: `rbx-<execution UID>`. It is unique even if an execution's name is used again.
+
+| Label | Value |
+|---|---|
+| `app.kubernetes.io/managed-by` | `bookrunner` |
+| `bookrunner.github.io/execution` | Execution name |
+| `bookrunner.github.io/runbook` | Runbook name |
+
+Objects in `runbooks` have an owner reference to the execution. The RoleBinding cannot have one, because it is in another namespace.
+
+### Checking access (Q38)
+
+The controller reads the ClusterRole and sends one `SubjectAccessReview` per combination of API group, resource and verb, for the temporary account in the target namespace. All must be allowed. It repeats this every second for up to 30 seconds, then fails with `AccessSetupFailed`.
+
+With several API servers, one of them can still be slightly behind. The first `kubectl` call of a script can then fail, which ends the run as `ScriptFailed`. This is accepted for the MVP.
+
+### Roles a runbook may use (Q74)
+
+The controller refuses a ClusterRole that contains any of these, by setting the Runbook to `Ready=False`:
+
+- wildcards in API groups, resources or verbs
+- access to Secrets
+- `bind`, `escalate` or `impersonate`
+- changes to Roles, RoleBindings or service accounts, including tokens
+
+It checks this again in step 4 of the start sequence. CI in the `runbooks` repository runs the same check.
+
+This is not complete protection. A role that can create pods or Jobs can still mount any Secret in that namespace, so reviewers must treat it like access to Secrets.
+
+### Right to bind
+
+The controller's own ClusterRole uses an aggregation rule. Each runbook ships a small second ClusterRole, labelled `bookrunner.github.io/aggregate-to-controller: "true"`, that grants `bind` on its own role by name. With Argo CD, set `resource.compareoptions.ignoreAggregatedRoles: true`, or the filled-in rules show up as drift. `envtest` does not run aggregation, so tests set the rules directly.
+
+### Job (Q31)
+
+| Setting | Value |
+|---|---|
+| `backoffLimit` | 0 |
+| `completions`, `parallelism` | 1 |
+| `restartPolicy` | `Never` |
+| `activeDeadlineSeconds` | `job.timeout`. Includes the time to pull the image |
+| `ttlSecondsAfterFinished` | Not set. The Job is deleted with its execution |
+| `terminationMessagePolicy` | `FallbackToLogsOnError` |
+| Pod security | Non-root, no privilege escalation, all capabilities dropped, `RuntimeDefault` seccomp, read-only root filesystem |
+| User ID | Not set, so that OpenShift can assign one |
+| Writable paths | `emptyDir` at `/tmp` |
+| Resources | Controller settings. Default: requests 50m CPU and 64Mi, memory limit 256Mi |
+
+The controller records an image pull error while the pod is still visible, because Kubernetes deletes the pod when the deadline passes.
+
+### Script (Q33)
+
+The ConfigMap has one key, `script.sh`, is marked `immutable`, and is mounted at `/runbook`. The container runs `bash /runbook/script.sh`. The script sets its own shell options, and CI requires `set -euo pipefail`.
+
+### Environment (Q32)
+
+- every declared parameter that has a value
+- `RB_EXECUTION_NAME`, `RB_CORRELATION_ID` and `RB_DRY_RUN`
+- `HOME=/tmp`
+
+Target fields are not added separately, because they come from parameters. The controller must write `$` as `$$` in values. Otherwise Kubernetes expands text such as `$(HOME)`.
+
+### Network (Q77)
+
+A NetworkPolicy blocks all incoming traffic to Job pods. Outgoing traffic is open by default, because scripts need the API server and sometimes Prometheus. A Helm value can restrict it to given address ranges.
+
+## 6. Runbook status (Q27)
+
+The controller reconciles Runbooks in chunk 3 and sets the `Ready` condition. `Ready=False` has one of these reasons:
+
+| Reason | Cause |
+|---|---|
+| `InvalidPattern` | A pattern does not compile, or a default does not match it |
+| `UnknownPlaceholder` | The target uses an undeclared parameter |
+| `ClusterRoleNotFound` | The ClusterRole does not exist |
+| `ClusterRoleNotAllowed` | See "Roles a runbook may use" |
+| `RetentionTooShort` | The limit window is longer than the retention |
+
+## 7. Retention (Q84)
+
+The controller deletes executions in a final phase once `finishedAt` is older than its retention setting. The default is 168 hours. Because a longer limit window makes the Runbook `Ready=False`, retention never deletes an execution that is still needed.
+
+## 8. Manual runs (Q20)
+
+People may create executions with `kubectl`, if RBAC lets them create the object and their user name is in `allowedRequesters`.
+
+- `source` is `manual`, and `requestedBy` is their own user name, as shown by `kubectl auth whoami`.
+- The name is free, up to 63 characters. `correlationId` is optional, for example a ticket number.
+
+## 9. Trigger service
+
+### Route configuration (Q54, Q55, Q56)
+
+Routes live only in the `runbooks` repository (R2). Argo CD deploys them as the ConfigMap `bookrunner-routes` in `bookrunner-system`, which is mounted as a file. The Helm chart does not contain routes. Without the ConfigMap, the trigger service does not start. The service reloads the file when it changes. An invalid file stops the service at startup. Later, it keeps the last valid version and reports the error through a metric.
+
+```yaml
+version: v1alpha1
+maxAlertAge: 1h
+routes:
+  - name: sample-with-owner-lookup
+    source: alertmanager
+    match:                          # all must be equal
+      alertname: BookrunnerPodTest
+      owner.kind: Deployment
+    runbook: sample-sleep
+    params:
+      RB_NAMESPACE: { from: namespace }
+      RB_NAME: { from: owner.name }
+      RB_SECONDS: { value: "10" }
+  - name: sample
+    source: alertmanager
+    match:
+      alertname: BookrunnerTest
+    runbook: sample-success
+    params:
+      RB_NAMESPACE: { from: namespace }
+```
+
+- The first matching route wins. Matching is by exact equality only.
+- `from` accepts any alert label, plus `owner.kind` and `owner.name`. Annotations are not allowed, because they are free text.
+- Unknown fields and duplicate route names are errors.
+- If a `from` value is missing or empty, no execution is created. This is logged and counted.
+
+The service does not read Runbook objects (Q57). The controller checks parameters, and CI checks that every route names an existing runbook.
+
+### Owner lookup (Q66, Q67, Q69)
+
+- The lookup happens only if a route needs `owner.*` and its other labels already match. An alert that names its Deployment does not need one.
+- It uses the alert labels `namespace` and `pod`.
+- It follows controller owner references: pod to ReplicaSet to its owner, and pod to Job to CronJob. The last owner found is the result.
+- For a Job created by a CronJob, that is the CronJob. For any other Job, it is the Job.
+- A pod without an owner, or one that no longer exists, has no `owner.*` values. Routes that need them do not match. Later routes that use only labels still can.
+
+### HTTP responses (Q58, Q59, Q60)
+
+| Situation | Response |
+|---|---|
+| Execution created, or it already exists | 200 |
+| Alert with `status: resolved` | 200, ignored |
+| Alert with the label `bookrunner_internal: "true"` | 200, ignored |
+| Alert older than `maxAlertAge` | 200, counted |
+| No matching route, or a missing value | 200, counted and logged |
+| Object refused as invalid or forbidden | 200, counted in a metric that raises an alert |
+| Body is not valid Alertmanager JSON | 400 |
+| Missing or wrong credentials | 401 |
+| API server unavailable, throttling or timed out, for at least one alert | 503 for the whole request |
+
+All alerts in a request are processed before the response is sent. A 503 makes Alertmanager send all of them again, which is safe because names are deterministic.
+
+### Execution name (Q61)
+
+```text
+<runbook>-<hash>
+
+runbook = runbook name, "." replaced by "-", cut to 50 characters, trailing "-" removed
+hash    = first 12 hex characters of
+          sha256(runbook name + "\n" + alert fingerprint + "\n" + startsAt in UTC, RFC 3339 with nanoseconds)
+```
+
+`correlationId` is the alert's fingerprint.
+
+### Routing explain
+
+`POST /explain/alertmanager` accepts the same Alertmanager JSON and bearer token as the webhook. It uses the same route matching, owner lookup and parameter fill, and it creates no execution.
+
+The response is JSON with one entry per alert: `result`, `route`, `runbook`, `params`, `owner`, `executionName`, `wouldCreate` and `executionExists`. `result` is `matched` when the webhook would create or reuse an execution. Other values match the webhook counters: `resolved`, `internal`, `too_old`, `no_route` and `missing_value`. A missing parameter also names `missingParam` and `missingField`.
+
+Explain does not check Runbook `Ready`, suspend, `allowedRequesters`, scope, lock or limit. Those remain controller decisions after an execution exists. Explain does not increment `bookrunner_trigger_alerts_total`. Invalid JSON is 400, a missing or wrong token is 401, and an API error during owner lookup or the existence check is 503.
+
+### Authentication (Q63)
+
+Bearer token, read from a mounted Secret and compared in constant time. Two tokens are accepted at once, so that they can be rotated. The chart supports TLS, which should be on, because the token is otherwise readable on the network. Mutual TLS can follow later.
+
+## 10. Protected namespaces (Q53, Q72)
+
+Runbooks can never target these namespaces. The list is a Helm value, used by both the admission policy and the controller:
+
+`kube-*`, `openshift`, `openshift-*`, `argocd`, `runbooks`, `bookrunner-system`
+
+Each user adds their own platform namespaces, for example for monitoring, certificates and secrets.
+
+**Matching (R7):** an entry is either an exact name or a prefix that ends in `*`. No other patterns are allowed. The chart splits the list and writes it into the admission policy, which refuses a RoleBinding created by the controller unless this is true:
+
+```text
+!(request.namespace in ['openshift', 'argocd', 'runbooks', 'bookrunner-system']) &&
+!(['kube-', 'openshift-'].exists(p, request.namespace.startsWith(p)))
+```
+
+## 11. Suspending a runbook in an emergency (Q91)
+
+```bash
+kubectl -n runbooks patch runbook sample-success --type merge -p '{"spec":{"suspended":true}}'
+```
+
+`suspended` must be left out of Git for active runbooks. With its default comparison, Argo CD normally ignores fields that Git does not define, so self-heal should leave this change alone. This depends on the diff strategy and sync options, so it must be tested with the ones in use. To make it permanent, set it in Git afterwards.
+
+To suspend everything:
+
+```bash
+kubectl -n runbooks get runbooks -o name | xargs -I{} \
+  kubectl -n runbooks patch {} --type merge -p '{"spec":{"suspended":true}}'
+```
+
+Suspending does not stop a Job that is already running. Deleting its execution does.
+
+## 12. Sample runbooks and script image (Q81, Q87, Q99)
+
+Development uses only the runbooks in `sample-runbooks.yaml`. They print, sleep or list pods, and change nothing. `sample-executions.yaml` starts them and states the expected result of each.
+
+| Runbook | Result | Used to test |
+|---|---|---|
+| `sample-success` | `Succeeded` | The normal case and `DryRun` |
+| `sample-failure` | `Failed`, exit code 1 | Failures and their alert |
+| `sample-nothing-to-do` | `Skipped`, exit code 10 | The special exit code |
+| `sample-sleep` | `Succeeded`, or `Failed` with `Timeout` | Locks, restarts and timeouts |
+| `sample-list-pods` | `Succeeded` | Access from inside the pod |
+
+A runbook that fixes a real problem is not part of the first release.
+
+**`runbook-tools`** contains bash, coreutils, `kubectl`, `jq`, `curl` and CA certificates. It sets a numeric non-root user, because Kubernetes cannot otherwise confirm that the container does not run as root. It must also work with any other user ID, for OpenShift, and is built for amd64 and arm64.
+
+**Image references (R9):** the samples use the tag `:dev`, which is allowed only in development. Real runbooks pin the image by digest. CI in the `runbooks` repository checks this; the CRD does not.
+
+## 13. Development and rollout
+
+**Chunk 3 (Q92)** calls the rules library from chunk 2 from the start, so it needs chunk 2. Until chunks 4 to 6 are finished, the controller runs only in tests and is not released.
+
+**Rollout (Q98)**
+
+1. Install in a test cluster and run the samples with `kubectl`.
+2. Add the trigger service and start a sample with a test alert.
+3. Add the first real runbook, first in `DryRun`, then in `Auto`.
+4. Install in production with that runbook in `DryRun`. Compare its output with what on-call engineers did.
+5. Switch to `Auto` in production, one runbook at a time.
+
+## 14. Remaining decisions
+
+Nothing here blocks development.
+
+- **Kubernetes version (Q90):** confirmed. All clusters run Kubernetes 1.30 or OpenShift 4.17 or later.
+- **First real alert and its fix (Q99):** needed for step 3 of the rollout.
+- **Protected namespaces (Q72):** each user extends the default list before production.
+- **Log store and retention for audit logs:** needed before production.
+
+## 15. Names used in code (R11)
+
+**Kubernetes objects**
+
+| Item | Name |
+|---|---|
+| Finalizer on executions | `bookrunner.github.io/cleanup` |
+| Leader election Lease, in `bookrunner-system` | `bookrunner-controller` |
+| Service accounts, in `bookrunner-system` | `bookrunner-controller`, `bookrunner-trigger` |
+| Annotation on the lock with the holder's name | `bookrunner.github.io/execution` |
+| Routes ConfigMap and key | `bookrunner-routes`, `routes.yaml` |
+| Webhook token Secret and keys | `bookrunner-webhook-token`, `token` and optionally `token-previous` |
+
+**Ports and paths**
+
+| Item | Value |
+|---|---|
+| Alertmanager webhook | `POST /webhook/alertmanager`, port 8080, with or without TLS |
+| Routing explain | `POST /explain/alertmanager`, port 8080, same bearer token as the webhook |
+| Health checks | `/healthz` and `/readyz`, port 8081 |
+| Metrics | `/metrics`, port 9090 |
+
+**Metrics**
+
+| Metric | Type | Labels |
+|---|---|---|
+| `bookrunner_executions_total` | Counter, on reaching a final phase | `runbook`, `phase`, `reason`, `mode`, `source` |
+| `bookrunner_execution_duration_seconds` | Histogram, from `startedAt` to `finishedAt` | `runbook`, `mode` |
+| `bookrunner_execution_last_failure_timestamp_seconds` | Gauge | `runbook` |
+| `bookrunner_cleanup_blocked` | Gauge, runs whose pod cannot be confirmed as stopped | none |
+| `bookrunner_trigger_alerts_total` | Counter | `source`, `route`, `result` |
+| `bookrunner_trigger_routes_valid` | Gauge, 1 or 0 for the latest route file | none |
+
+- `result` is one of `created`, `exists`, `resolved`, `internal`, `too_old`, `no_route`, `missing_value`, `refused` or `error`.
+- If a Runbook does not exist, its label value is empty. Execution, correlation and trace IDs are never labels.
+
+**Alerts**
+
+| Alert | Condition |
+|---|---|
+| `BookrunnerExecutionFailed` | `time() - bookrunner_execution_last_failure_timestamp_seconds < 900` |
+| `BookrunnerCleanupBlocked` | `bookrunner_cleanup_blocked > 0` for 10 minutes |
+| `BookrunnerRoutesInvalid` | `bookrunner_trigger_routes_valid == 0` for 5 minutes |
+| `BookrunnerExecutionRefused` | `increase(bookrunner_trigger_alerts_total{result="refused"}[15m]) > 0` |
+
+- The failure alert uses a timestamp because `increase()` misses the first failure of a new series.
+- To catch the first refusal, the trigger service sets the `refused` counter of each route to 0 when it loads the routes.
+- All four alerts carry the label `bookrunner_internal: "true"`. The trigger service ignores such alerts, so Bookrunner can never start a runbook because of its own failure.
+
+**Audit log**
+
+One JSON line on standard output for every phase change, with these fields: `audit` (always `true`), `time`, `execution`, `executionUID`, `runbook`, `runbookGeneration`, `mode`, `targetNamespace`, `targetKind`, `targetName`, `params`, `source`, `requestedBy`, `correlationId`, `phase`, `reason`, `message`, `jobName`, `image`, `scriptHash` and `exitCode`. Fields without a value are left out. Parameters must therefore never contain secrets.

@@ -1,0 +1,29 @@
+registry: ghcr.io/bookrunner
+controller:
+  image: controller
+  tag: dev
+  replicas: 2
+  retention: 168h
+trigger:
+  image: trigger
+  tag: dev
+  tls:
+    enabled: false
+    secretName: bookrunner-webhook-tls
+protectedNamespaces:
+  - kube-*
+  - openshift
+  - openshift-*
+  - argocd
+  - runbooks
+  - bookrunner-system
+jobResources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+networkPolicy:
+  egressCIDRs: []
+webhookToken:
+  secretName: bookrunner-webhook-token

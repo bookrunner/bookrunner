@@ -1,0 +1,684 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: runbooks.bookrunner.github.io
+spec:
+  group: bookrunner.github.io
+  names:
+    kind: Runbook
+    listKind: RunbookList
+    plural: runbooks
+    shortNames:
+    - rb
+    singular: runbook
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.policy.mode
+      name: Mode
+      type: string
+    - jsonPath: .spec.suspended
+      name: Suspended
+      type: boolean
+    - jsonPath: .spec.owner
+      name: Owner
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Runbook is a reusable, reviewed action.
+        properties:
+          apiVersion:
+            description: APIVersion defines the versioned schema of this representation of an object.
+            type: string
+          kind:
+            description: Kind is a string value representing the REST resource this object represents.
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: RunbookSpec defines what may run and under which rules.
+            properties:
+              description:
+                description: Description says what the runbook does.
+                maxLength: 1024
+                minLength: 1
+                type: string
+              job:
+                description: Job describes the Job created for each execution.
+                properties:
+                  clusterRoleName:
+                    description: |-
+                      ClusterRoleName is the ClusterRole with the permissions the script needs.
+                      For each execution, the controller creates a temporary service account and
+                      binds it to this role in the target namespace only.
+                    maxLength: 253
+                    pattern: ^rb-[a-z0-9]([a-z0-9-]*[a-z0-9])?$
+                    type: string
+                  image:
+                    description: Image must contain bash and the tools the script uses. Pin it by digest, except in development.
+                    maxLength: 1024
+                    minLength: 1
+                    type: string
+                  imagePullSecrets:
+                    description: |-
+                      ImagePullSecrets must exist in the runbook's namespace. Private images
+                      need them here, because the temporary service account has none.
+                    items:
+                      description: LocalObjectReference names an object in the same namespace.
+                      properties:
+                        name:
+                          default: ''
+                          description: Name of the referent.
+                          type: string
+                      type: object
+                      x-kubernetes-map-type: atomic
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  script:
+                    description: |-
+                      Script is run with bash. Exit code 0 means success, 10 means nothing to
+                      do, and anything else means failed. If RB_DRY_RUN is "true", it must not
+                      change anything. Text written to
+                      /dev/termination-log becomes the execution's status message.
+                    maxLength: 65536
+                    minLength: 1
+                    type: string
+                  timeout:
+                    default: 5m
+                    description: Timeout becomes the Job's activeDeadlineSeconds.
+                    maxLength: 32
+                    pattern: ^([0-9]+(s|m|h))+$
+                    type: string
+                    x-kubernetes-validations:
+                    - message: must be greater than zero
+                      rule: duration(self) > duration('0s')
+                required:
+                - clusterRoleName
+                - image
+                - script
+                type: object
+              owner:
+                description: Owner is the team responsible for the runbook.
+                maxLength: 253
+                minLength: 1
+                type: string
+              params:
+                description: |-
+                  Params are the only parameters an execution may set. They are passed to
+                  the Job as environment variables.
+                items:
+                  description: Param declares one parameter.
+                  properties:
+                    default:
+                      description: Default is used when an execution does not set this parameter.
+                      maxLength: 1024
+                      type: string
+                    name:
+                      description: |-
+                        Name of the environment variable. The RB_ prefix prevents a parameter
+                        from overriding variables such as PATH.
+                      maxLength: 63
+                      pattern: ^RB_[A-Z0-9_]+$
+                      type: string
+                    pattern:
+                      description: Pattern is an RE2 expression that the entire value must match.
+                      maxLength: 512
+                      minLength: 1
+                      type: string
+                    required:
+                      description: Required rejects executions that do not set this parameter.
+                      type: boolean
+                  required:
+                  - name
+                  - pattern
+                  type: object
+                  x-kubernetes-validations:
+                  - message: a required parameter cannot have a default
+                    rule: '!(has(self.required) && self.required && has(self.default))'
+                  - message: this name is reserved for the executor
+                    rule: '!(self.name in [''RB_EXECUTION_NAME'', ''RB_CORRELATION_ID'', ''RB_DRY_RUN''])'
+                maxItems: 32
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              policy:
+                description: Policy holds the rules that may differ between clusters.
+                properties:
+                  allowedRequesters:
+                    description: |-
+                      AllowedRequesters lists the Kubernetes user names that may run this
+                      runbook, for example system:serviceaccount:alerting:alert-receiver.
+                    items:
+                      maxLength: 512
+                      minLength: 1
+                      type: string
+                    maxItems: 64
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: set
+                  limit:
+                    default:
+                      count: 3
+                      window: 24h
+                    description: |-
+                      Limit caps the number of runs on the same target within a time window.
+                      Executions over the limit are rejected. A count of 1 acts as a cooldown.
+                    properties:
+                      count:
+                        description: Count is the maximum number of runs within Window.
+                        format: int32
+                        maximum: 1000
+                        minimum: 1
+                        type: integer
+                      window:
+                        description: |-
+                          Window is the period over which runs are counted, looking back from now.
+                          It must not be longer than the controller's execution retention.
+                        maxLength: 32
+                        pattern: ^([0-9]+(s|m|h))+$
+                        type: string
+                        x-kubernetes-validations:
+                        - message: must be greater than zero
+                          rule: duration(self) > duration('0s')
+                    required:
+                    - count
+                    - window
+                    type: object
+                  mode:
+                    default: DryRun
+                    description: Mode is DryRun or Auto. DryRun relies on the script, see RB_DRY_RUN.
+                    enum:
+                    - DryRun
+                    - Auto
+                    type: string
+                  scope:
+                    description: Scope limits which targets the runbook may act on.
+                    properties:
+                      excludedNamespaces:
+                        description: ExcludedNamespaces always wins over the include rules.
+                        items:
+                          description: NamePattern matches Kubernetes names. "*" matches any number of characters.
+                          maxLength: 253
+                          minLength: 1
+                          pattern: ^[a-z0-9*.-]+$
+                          type: string
+                        maxItems: 256
+                        type: array
+                        x-kubernetes-list-type: set
+                      excludedResources:
+                        description: ExcludedResources always wins over the include rules.
+                        items:
+                          description: ResourceMatch matches a target. Fields that are left out match anything.
+                          properties:
+                            kind:
+                              description: Kind is matched exactly.
+                              maxLength: 63
+                              pattern: ^[A-Z][A-Za-z0-9]*$
+                              type: string
+                            name:
+                              description: Name may contain "*".
+                              maxLength: 253
+                              minLength: 1
+                              pattern: ^[a-z0-9*.-]+$
+                              type: string
+                            namespace:
+                              description: Namespace may contain "*".
+                              maxLength: 253
+                              minLength: 1
+                              pattern: ^[a-z0-9*.-]+$
+                              type: string
+                          required:
+                          - kind
+                          type: object
+                        maxItems: 256
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      includedNamespaces:
+                        description: IncludedNamespaces lists where the runbook may run. Use ["*"] for all.
+                        items:
+                          description: NamePattern matches Kubernetes names. "*" matches any number of characters.
+                          maxLength: 253
+                          minLength: 1
+                          pattern: ^[a-z0-9*.-]+$
+                          type: string
+                        maxItems: 256
+                        minItems: 1
+                        type: array
+                        x-kubernetes-list-type: set
+                      includedResources:
+                        description: |-
+                          IncludedResources restricts targets by kind and name. If it is not set,
+                          every resource in the included namespaces matches.
+                        items:
+                          description: ResourceMatch matches a target. Fields that are left out match anything.
+                          properties:
+                            kind:
+                              description: Kind is matched exactly.
+                              maxLength: 63
+                              pattern: ^[A-Z][A-Za-z0-9]*$
+                              type: string
+                            name:
+                              description: Name may contain "*".
+                              maxLength: 253
+                              minLength: 1
+                              pattern: ^[a-z0-9*.-]+$
+                              type: string
+                            namespace:
+                              description: Namespace may contain "*".
+                              maxLength: 253
+                              minLength: 1
+                              pattern: ^[a-z0-9*.-]+$
+                              type: string
+                          required:
+                          - kind
+                          type: object
+                        maxItems: 256
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      namespaceSelector:
+                        description: NamespaceSelector also requires the target namespace to have matching labels.
+                        properties:
+                          matchExpressions:
+                            description: matchExpressions is a list of label selector requirements. The requirements are ANDed.
+                            items:
+                              properties:
+                                key:
+                                  description: key is the label key that the selector applies to.
+                                  type: string
+                                operator:
+                                  description: operator is In, NotIn, Exists or DoesNotExist.
+                                  type: string
+                                values:
+                                  description: values is required for In and NotIn, and must be empty otherwise.
+                                  items:
+                                    type: string
+                                  type: array
+                                  x-kubernetes-list-type: atomic
+                              required:
+                              - key
+                              - operator
+                              type: object
+                            type: array
+                            x-kubernetes-list-type: atomic
+                          matchLabels:
+                            additionalProperties:
+                              type: string
+                            description: matchLabels is a map of required labels.
+                            type: object
+                        type: object
+                        x-kubernetes-map-type: atomic
+                    required:
+                    - includedNamespaces
+                    type: object
+                  startWithin:
+                    default: 30m
+                    description: |-
+                      StartWithin is how long after its creation an execution may still start.
+                      After that it expires.
+                    maxLength: 32
+                    pattern: ^([0-9]+(s|m|h))+$
+                    type: string
+                    x-kubernetes-validations:
+                    - message: must be greater than zero
+                      rule: duration(self) > duration('0s')
+                required:
+                - allowedRequesters
+                - scope
+                type: object
+              suspended:
+                description: |-
+                  Suspended stops new Jobs. Executions that are still waiting are rejected.
+                  Leave it out of Git for active runbooks, so that a GitOps tool
+                  should not revert it when it is set on the cluster.
+                type: boolean
+              target:
+                description: |-
+                  Target is the object the runbook acts on. It is used for scope checks,
+                  locking and limits. Its fields may contain $(RB_NAME), which is
+                  replaced by the value of that declared parameter, for example
+                  "$(RB_NAMESPACE)" or "$(RB_APP)-worker".
+                properties:
+                  kind:
+                    description: Kind of the target, for example Deployment.
+                    maxLength: 63
+                    minLength: 1
+                    type: string
+                  name:
+                    description: |-
+                      Name of the target. Use the workload rather than the pod, because pod
+                      names change and would bypass the lock and limit.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  namespace:
+                    description: |-
+                      Namespace of the target. The script gets permissions only in this
+                      namespace. Cluster-scoped targets such as nodes are not supported yet.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - kind
+                - name
+                - namespace
+                type: object
+            required:
+            - description
+            - job
+            - owner
+            - policy
+            - target
+            type: object
+            x-kubernetes-validations:
+            - message: in DryRun mode the script must handle RB_DRY_RUN; add that to the script, or set policy.mode to Auto
+              rule: (has(self.policy.mode) && self.policy.mode == 'Auto') || self.job.script.contains('RB_DRY_RUN')
+          status:
+            description: RunbookStatus is written by the executor.
+            properties:
+              conditions:
+                description: |-
+                  Conditions includes Ready, which is False when the runbook cannot be
+                  used, for example because a parameter pattern does not compile.
+                items:
+                  properties:
+                    lastTransitionTime:
+                      format: date-time
+                      type: string
+                    message:
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      enum:
+                      - 'True'
+                      - 'False'
+                      - Unknown
+                      type: string
+                    type:
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              observedGeneration:
+                description: ObservedGeneration is the generation the conditions refer to.
+                format: int64
+                type: integer
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: the name must be at most 63 characters, because it is used as a label value
+          rule: size(self.metadata.name) <= 63
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: runbookexecutions.bookrunner.github.io
+spec:
+  group: bookrunner.github.io
+  names:
+    kind: RunbookExecution
+    listKind: RunbookExecutionList
+    plural: runbookexecutions
+    shortNames:
+    - rbx
+    singular: runbookexecution
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.runbookRef
+      name: Runbook
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.reason
+      name: Reason
+      type: string
+    - jsonPath: .status.resolved.mode
+      name: Mode
+      type: string
+    - jsonPath: .spec.trigger.source
+      name: Source
+      type: string
+    - jsonPath: .spec.trigger.requestedBy
+      name: Requested By
+      priority: 1
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: RunbookExecution is one request to run a Runbook, and its result.
+        properties:
+          apiVersion:
+            description: APIVersion defines the versioned schema of this representation of an object.
+            type: string
+          kind:
+            description: Kind is a string value representing the REST resource this object represents.
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: RunbookExecutionSpec is one request to run a runbook, at most once.
+            properties:
+              params:
+                additionalProperties:
+                  description: ParamValue is a parameter value.
+                  maxLength: 1024
+                  type: string
+                description: |-
+                  Params sets parameters declared by the runbook. Undeclared parameters
+                  cause the execution to be rejected.
+                maxProperties: 32
+                type: object
+              runbookRef:
+                description: RunbookRef is the name of a Runbook in the same namespace.
+                maxLength: 253
+                minLength: 1
+                type: string
+              startBefore:
+                description: StartBefore can shorten, but not extend, the runbook's startWithin.
+                format: date-time
+                type: string
+              trigger:
+                description: Trigger records who or what asked for this execution.
+                properties:
+                  correlationId:
+                    description: |-
+                      CorrelationID links the execution to its origin, for example an alert
+                      fingerprint or a ticket number.
+                    maxLength: 128
+                    type: string
+                  reason:
+                    description: Reason is a short explanation for people.
+                    maxLength: 1024
+                    type: string
+                  requestedBy:
+                    description: |-
+                      RequestedBy is the Kubernetes user name of the client. An admission
+                      policy ensures that it matches the authenticated user.
+                    maxLength: 512
+                    minLength: 1
+                    type: string
+                  source:
+                    description: Source is the kind of client, for example alertmanager, manual or schedule.
+                    maxLength: 63
+                    pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$
+                    type: string
+                required:
+                - requestedBy
+                - source
+                type: object
+            required:
+            - runbookRef
+            - trigger
+            type: object
+            x-kubernetes-validations:
+            - message: spec is immutable; create a new RunbookExecution instead
+              rule: self == oldSelf
+          status:
+            description: RunbookExecutionStatus is written only by the executor.
+            properties:
+              exitCode:
+                description: ExitCode of the script. Unset if the script never finished.
+                format: int32
+                type: integer
+              finishedAt:
+                description: FinishedAt is when the execution reached a final phase.
+                format: date-time
+                type: string
+              jobName:
+                description: |-
+                  JobName is written before the Job is created. If it is set and the Job does
+                  not exist, the Job is never created again.
+                type: string
+              message:
+                description: Message is an explanation for people.
+                maxLength: 4096
+                type: string
+              phase:
+                description: Phase is empty until the executor has seen the execution.
+                enum:
+                - Pending
+                - Running
+                - Succeeded
+                - Skipped
+                - Failed
+                - Rejected
+                - Expired
+                type: string
+              reason:
+                description: Reason is a machine-readable explanation of the phase.
+                maxLength: 128
+                type: string
+              resolved:
+                description: |-
+                  Resolved records what was used for this execution. It is written once,
+                  immediately before the Job is created.
+                properties:
+                  clusterRoleName:
+                    description: ClusterRoleName is the role that was bound in the target namespace.
+                    type: string
+                  image:
+                    description: Image is the image reference from the runbook.
+                    type: string
+                  imageID:
+                    description: ImageID is the image reported by the container runtime, including its digest.
+                    type: string
+                  mode:
+                    description: Mode that applied to this execution.
+                    enum:
+                    - DryRun
+                    - Auto
+                    type: string
+                  params:
+                    additionalProperties:
+                      description: ParamValue is a parameter value.
+                      maxLength: 1024
+                      type: string
+                    description: |-
+                      Params are the values passed to the script, including defaults. Left out if
+                      the runbook has no parameters.
+                    type: object
+                  runbookGeneration:
+                    description: RunbookGeneration is the generation of the Runbook that was used.
+                    format: int64
+                    type: integer
+                  scriptHash:
+                    description: |-
+                      ScriptHash is the SHA-256 hash of the script. The script itself is in the
+                      ConfigMap that belongs to this execution, for as long as the execution exists.
+                    pattern: ^sha256:[a-f0-9]{64}$
+                    type: string
+                  target:
+                    description: Target after parameters were filled in.
+                    properties:
+                      kind:
+                        description: Kind of the target, for example Deployment.
+                        maxLength: 63
+                        minLength: 1
+                        type: string
+                      name:
+                        description: |-
+                          Name of the target. Use the workload rather than the pod, because pod
+                          names change and would bypass the lock and limit.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      namespace:
+                        description: |-
+                          Namespace of the target. The script gets permissions only in this
+                          namespace. Cluster-scoped targets such as nodes are not supported yet.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - kind
+                    - name
+                    - namespace
+                    type: object
+                  timeout:
+                    description: Timeout that applied to the Job.
+                    type: string
+                required:
+                - clusterRoleName
+                - image
+                - mode
+                - runbookGeneration
+                - scriptHash
+                - target
+                - timeout
+                type: object
+              startedAt:
+                description: |-
+                  StartedAt is when the script started. Every execution with this field set
+                  counts towards the limit, whatever its result. Unset means the
+                  script never ran.
+                format: date-time
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: the name must be at most 63 characters, because it is used as a label value
+          rule: size(self.metadata.name) <= 63
+    served: true
+    storage: true
+    subresources:
+      status: {}

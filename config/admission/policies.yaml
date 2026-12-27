@@ -1,0 +1,81 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: bookrunner-verified-requester
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["bookrunner.github.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE"]
+        resources: ["runbookexecutions"]
+  validations:
+    - expression: "object.spec.trigger.requestedBy == request.userInfo.username"
+      message: requestedBy must match the authenticated user
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: bookrunner-verified-requester
+spec:
+  policyName: bookrunner-verified-requester
+  validationActions: ["Deny"]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: bookrunner-one-namespace
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["bookrunner.github.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["runbooks", "runbookexecutions"]
+  validations:
+    - expression: "object.metadata.namespace == 'runbooks'"
+      message: Runbook and RunbookExecution objects are allowed only in the runbooks namespace
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: bookrunner-one-namespace
+spec:
+  policyName: bookrunner-one-namespace
+  validationActions: ["Deny"]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: bookrunner-guarded-controller
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["rbac.authorization.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "DELETE"]
+        resources: ["rolebindings"]
+  matchConditions:
+    - name: controller-user
+      expression: "request.userInfo.username == 'system:serviceaccount:bookrunner-system:bookrunner-controller'"
+  variables:
+    - name: binding
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+  validations:
+    - expression: "request.operation != 'CREATE' || (variables.binding.metadata.name.startsWith('rbx-') && has(variables.binding.metadata.labels) && variables.binding.metadata.labels['app.kubernetes.io/managed-by'] == 'bookrunner' && variables.binding.roleRef.name.startsWith('rb-') && variables.binding.subjects.all(s, s.kind == 'ServiceAccount' && s.name.startsWith('rbx-')))"
+      message: the controller may bind only rb-* roles to temporary bookrunner accounts
+    - expression: "request.operation != 'CREATE' || (!(request.namespace in ['openshift', 'argocd', 'runbooks', 'bookrunner-system']) && !(['kube-', 'openshift-'].exists(p, request.namespace.startsWith(p))))"
+      message: the controller may not bind roles in a protected namespace
+    - expression: "request.operation != 'DELETE' || (variables.binding.metadata.name.startsWith('rbx-') && has(variables.binding.metadata.labels) && variables.binding.metadata.labels['app.kubernetes.io/managed-by'] == 'bookrunner')"
+      message: the controller may delete only its own RoleBindings
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: bookrunner-guarded-controller
+spec:
+  policyName: bookrunner-guarded-controller
+  validationActions: ["Deny"]

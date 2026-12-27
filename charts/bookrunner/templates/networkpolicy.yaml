@@ -1,0 +1,52 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: bookrunner-jobs
+  namespace: runbooks
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/managed-by: bookrunner
+  policyTypes: ["Ingress", "Egress"]
+  ingress: []
+  egress:
+    {{- if .Values.networkPolicy.egressCIDRs }}
+    - to:
+      {{- range .Values.networkPolicy.egressCIDRs }}
+      - ipBlock:
+          cidr: {{ . }}
+      {{- end }}
+    {{- else }}
+    - {}
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: bookrunner-trigger
+  namespace: bookrunner-system
+spec:
+  podSelector:
+    matchLabels:
+      app: bookrunner-trigger
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports:
+        - port: 8080
+        - port: 8081
+        - port: 9090
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: bookrunner-controller
+  namespace: bookrunner-system
+spec:
+  podSelector:
+    matchLabels:
+      app: bookrunner-controller
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports:
+        - port: 8081
+        - port: 9090

@@ -1,0 +1,232 @@
+# Sample runbooks for development. They print, sleep or list pods, and change nothing.
+#
+#   kubectl apply  -f sample-runbooks.yaml
+#   kubectl create -f sample-executions.yaml
+#
+# kubernetes-admin is the user name in a kind cluster. Check yours with:
+#   kubectl auth whoami
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: rb-sample
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+# Lets the controller bind rb-sample, through the aggregated controller role.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: bookrunner-bind-rb-sample
+  labels:
+    bookrunner.github.io/aggregate-to-controller: "true"
+rules:
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles"]
+    resourceNames: ["rb-sample"]
+    verbs: ["bind"]
+---
+apiVersion: bookrunner.github.io/v1alpha1
+kind: Runbook
+metadata:
+  name: sample-success
+  namespace: runbooks
+spec:
+  description: Prints a message and succeeds. Also shows how a script supports DryRun
+  owner: bookrunner
+  params:
+    - name: RB_NAMESPACE
+      required: true
+      pattern: '[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+    - name: RB_NAME
+      default: demo
+      pattern: '[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+  target:
+    namespace: $(RB_NAMESPACE)
+    kind: Deployment
+    name: $(RB_NAME)
+  policy:
+    mode: DryRun
+    allowedRequesters:
+      - kubernetes-admin
+      - system:serviceaccount:bookrunner-system:bookrunner-trigger
+    scope:
+      includedNamespaces: ["*"]
+    limit:            # high, so that it does not get in the way during development
+      count: 100
+      window: 1h
+  job:
+    image: ghcr.io/bookrunner/runbook-tools:dev
+    clusterRoleName: rb-sample
+    timeout: 1m
+    script: |
+      set -euo pipefail
+
+      if [[ "$RB_DRY_RUN" == "true" ]]; then
+        echo "DryRun: would fix $RB_NAMESPACE/$RB_NAME" | tee /dev/termination-log
+        exit 0
+      fi
+
+      echo "Fixed $RB_NAMESPACE/$RB_NAME" | tee /dev/termination-log
+---
+apiVersion: bookrunner.github.io/v1alpha1
+kind: Runbook
+metadata:
+  name: sample-failure
+  namespace: runbooks
+spec:
+  description: Prints a message and fails
+  owner: bookrunner
+  params:
+    - name: RB_NAMESPACE
+      required: true
+      pattern: '[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+    - name: RB_NAME
+      default: demo
+      pattern: '[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+  target:
+    namespace: $(RB_NAMESPACE)
+    kind: Deployment
+    name: $(RB_NAME)
+  policy:
+    mode: Auto
+    allowedRequesters:
+      - kubernetes-admin
+      - system:serviceaccount:bookrunner-system:bookrunner-trigger
+    scope:
+      includedNamespaces: ["*"]
+    limit:            # high, so that it does not get in the way during development
+      count: 100
+      window: 1h
+  job:
+    image: ghcr.io/bookrunner/runbook-tools:dev
+    clusterRoleName: rb-sample
+    timeout: 1m
+    script: |
+      set -euo pipefail
+
+      echo "Could not fix $RB_NAMESPACE/$RB_NAME" | tee /dev/termination-log
+      exit 1
+---
+apiVersion: bookrunner.github.io/v1alpha1
+kind: Runbook
+metadata:
+  name: sample-nothing-to-do
+  namespace: runbooks
+spec:
+  description: Reports that there is nothing to do
+  owner: bookrunner
+  params:
+    - name: RB_NAMESPACE
+      required: true
+      pattern: '[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+    - name: RB_NAME
+      default: demo
+      pattern: '[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+  target:
+    namespace: $(RB_NAMESPACE)
+    kind: Deployment
+    name: $(RB_NAME)
+  policy:
+    mode: Auto
+    allowedRequesters:
+      - kubernetes-admin
+      - system:serviceaccount:bookrunner-system:bookrunner-trigger
+    scope:
+      includedNamespaces: ["*"]
+    limit:            # high, so that it does not get in the way during development
+      count: 100
+      window: 1h
+  job:
+    image: ghcr.io/bookrunner/runbook-tools:dev
+    clusterRoleName: rb-sample
+    timeout: 1m
+    script: |
+      set -euo pipefail
+
+      echo "$RB_NAMESPACE/$RB_NAME is healthy" | tee /dev/termination-log
+      exit 10
+---
+apiVersion: bookrunner.github.io/v1alpha1
+kind: Runbook
+metadata:
+  name: sample-sleep
+  namespace: runbooks
+spec:
+  description: Sleeps. Use it to test locks, restarts and timeouts
+  owner: bookrunner
+  params:
+    - name: RB_NAMESPACE
+      required: true
+      pattern: '[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+    - name: RB_NAME
+      default: demo
+      pattern: '[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+    - name: RB_SECONDS
+      default: "20"
+      pattern: '[0-9]{1,3}'
+  target:
+    namespace: $(RB_NAMESPACE)
+    kind: Deployment
+    name: $(RB_NAME)
+  policy:
+    mode: Auto
+    allowedRequesters:
+      - kubernetes-admin
+      - system:serviceaccount:bookrunner-system:bookrunner-trigger
+    scope:
+      includedNamespaces: ["*"]
+    limit:            # high, so that it does not get in the way during development
+      count: 100
+      window: 1h
+  job:
+    image: ghcr.io/bookrunner/runbook-tools:dev
+    clusterRoleName: rb-sample
+    timeout: 1m
+    script: |
+      set -euo pipefail
+
+      echo "Sleeping for $RB_SECONDS seconds"
+      sleep "$RB_SECONDS"
+      echo "Slept for $RB_SECONDS seconds" | tee /dev/termination-log
+---
+apiVersion: bookrunner.github.io/v1alpha1
+kind: Runbook
+metadata:
+  name: sample-list-pods
+  namespace: runbooks
+spec:
+  description: Lists pods in the target namespace. Use it to test access
+  owner: bookrunner
+  params:
+    - name: RB_NAMESPACE
+      required: true
+      pattern: '[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+    - name: RB_NAME
+      default: demo
+      pattern: '[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+  target:
+    namespace: $(RB_NAMESPACE)
+    kind: Deployment
+    name: $(RB_NAME)
+  policy:
+    mode: Auto
+    allowedRequesters:
+      - kubernetes-admin
+      - system:serviceaccount:bookrunner-system:bookrunner-trigger
+    scope:
+      includedNamespaces: ["*"]
+    limit:            # high, so that it does not get in the way during development
+      count: 100
+      window: 1h
+  job:
+    image: ghcr.io/bookrunner/runbook-tools:dev
+    clusterRoleName: rb-sample
+    timeout: 1m
+    script: |
+      set -euo pipefail
+
+      pods=$(kubectl -n "$RB_NAMESPACE" get pods -o name)
+      echo "$pods"
+      echo "Listed pods in $RB_NAMESPACE" | tee /dev/termination-log

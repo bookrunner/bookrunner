@@ -1,0 +1,134 @@
+# Use "kubectl create", because each object gets a generated name.
+# Expected: Succeeded / Completed, with mode DryRun
+apiVersion: bookrunner.github.io/v1alpha1
+kind: RunbookExecution
+metadata:
+  generateName: sample-success-
+  namespace: runbooks
+spec:
+  runbookRef: sample-success
+  params:
+    RB_NAMESPACE: default
+  trigger:
+    source: manual
+    requestedBy: kubernetes-admin
+---
+# Expected: Failed / ScriptFailed, exit code 1
+apiVersion: bookrunner.github.io/v1alpha1
+kind: RunbookExecution
+metadata:
+  generateName: sample-failure-
+  namespace: runbooks
+spec:
+  runbookRef: sample-failure
+  params:
+    RB_NAMESPACE: default
+    RB_NAME: failure
+  trigger:
+    source: manual
+    requestedBy: kubernetes-admin
+---
+# Expected: Skipped / NothingToDo, exit code 10
+apiVersion: bookrunner.github.io/v1alpha1
+kind: RunbookExecution
+metadata:
+  generateName: sample-nothing-to-do-
+  namespace: runbooks
+spec:
+  runbookRef: sample-nothing-to-do
+  params:
+    RB_NAMESPACE: default
+    RB_NAME: nothing
+  trigger:
+    source: manual
+    requestedBy: kubernetes-admin
+---
+# Expected: Succeeded / Completed after about 20 seconds
+apiVersion: bookrunner.github.io/v1alpha1
+kind: RunbookExecution
+metadata:
+  generateName: sample-sleep-
+  namespace: runbooks
+spec:
+  runbookRef: sample-sleep
+  params:
+    RB_NAMESPACE: default
+    RB_NAME: sleep
+  trigger:
+    source: manual
+    requestedBy: kubernetes-admin
+---
+# Expected: Pending / WaitingForLock until the execution above ends, then Succeeded
+apiVersion: bookrunner.github.io/v1alpha1
+kind: RunbookExecution
+metadata:
+  generateName: sample-sleep-
+  namespace: runbooks
+spec:
+  runbookRef: sample-sleep
+  params:
+    RB_NAMESPACE: default
+    RB_NAME: sleep
+  trigger:
+    source: manual
+    requestedBy: kubernetes-admin
+---
+# Expected: Failed / Timeout, because the runbook allows 1 minute
+apiVersion: bookrunner.github.io/v1alpha1
+kind: RunbookExecution
+metadata:
+  generateName: sample-sleep-
+  namespace: runbooks
+spec:
+  runbookRef: sample-sleep
+  params:
+    RB_NAMESPACE: default
+    RB_NAME: timeout
+    RB_SECONDS: "120"
+  trigger:
+    source: manual
+    requestedBy: kubernetes-admin
+---
+# Expected: Succeeded / Completed
+apiVersion: bookrunner.github.io/v1alpha1
+kind: RunbookExecution
+metadata:
+  generateName: sample-list-pods-
+  namespace: runbooks
+spec:
+  runbookRef: sample-list-pods
+  params:
+    RB_NAMESPACE: default
+    RB_NAME: pods
+  trigger:
+    source: manual
+    requestedBy: kubernetes-admin
+---
+# Expected: Rejected / InvalidParams, because RB_OTHER is not declared
+apiVersion: bookrunner.github.io/v1alpha1
+kind: RunbookExecution
+metadata:
+  generateName: sample-success-
+  namespace: runbooks
+spec:
+  runbookRef: sample-success
+  params:
+    RB_NAMESPACE: default
+    RB_OTHER: x
+  trigger:
+    source: manual
+    requestedBy: kubernetes-admin
+---
+# Expected: Rejected / OutOfScope, because kube-system is protected
+apiVersion: bookrunner.github.io/v1alpha1
+kind: RunbookExecution
+metadata:
+  generateName: sample-success-
+  namespace: runbooks
+spec:
+  runbookRef: sample-success
+  params:
+    RB_NAMESPACE: kube-system
+  trigger:
+    source: manual
+    requestedBy: kubernetes-admin

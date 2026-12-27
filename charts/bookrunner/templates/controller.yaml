@@ -1,0 +1,45 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bookrunner-controller
+  namespace: bookrunner-system
+spec:
+  replicas: {{ .Values.controller.replicas }}
+  selector:
+    matchLabels:
+      app: bookrunner-controller
+  template:
+    metadata:
+      labels:
+        app: bookrunner-controller
+    spec:
+      serviceAccountName: bookrunner-controller
+      containers:
+        - name: controller
+          image: "{{ .Values.registry }}/{{ .Values.controller.image }}:{{ .Values.controller.tag }}"
+          imagePullPolicy: IfNotPresent
+          args:
+            - --retention={{ .Values.controller.retention }}
+            - --protected-namespaces={{ join "," .Values.protectedNamespaces }}
+            - --leader-elect=true
+            - --job-cpu-request={{ .Values.jobResources.requests.cpu }}
+            - --job-memory-request={{ .Values.jobResources.requests.memory }}
+            - --job-memory-limit={{ .Values.jobResources.limits.memory }}
+          ports:
+            - name: health
+              containerPort: 8081
+            - name: metrics
+              containerPort: 9090
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8081
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8081
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

@@ -1,0 +1,77 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bookrunner-trigger
+  namespace: bookrunner-system
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: bookrunner-trigger
+  template:
+    metadata:
+      labels:
+        app: bookrunner-trigger
+    spec:
+      serviceAccountName: bookrunner-trigger
+      containers:
+        - name: trigger
+          image: "{{ .Values.registry }}/{{ .Values.trigger.image }}:{{ .Values.trigger.tag }}"
+          imagePullPolicy: IfNotPresent
+          args:
+            - --routes=/etc/bookrunner/routes/routes.yaml
+            - --token=/etc/bookrunner/token/token
+            - --token-previous=/etc/bookrunner/token/token-previous
+            {{- if .Values.trigger.tls.enabled }}
+            - --tls-cert=/etc/bookrunner/tls/tls.crt
+            - --tls-key=/etc/bookrunner/tls/tls.key
+            {{- end }}
+          ports:
+            - name: webhook
+              containerPort: 8080
+            - name: health
+              containerPort: 8081
+            - name: metrics
+              containerPort: 9090
+          volumeMounts:
+            - name: routes
+              mountPath: /etc/bookrunner/routes
+              readOnly: true
+            - name: token
+              mountPath: /etc/bookrunner/token
+              readOnly: true
+            {{- if .Values.trigger.tls.enabled }}
+            - name: tls
+              mountPath: /etc/bookrunner/tls
+              readOnly: true
+            {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: routes
+          configMap:
+            name: bookrunner-routes
+        - name: token
+          secret:
+            secretName: {{ .Values.webhookToken.secretName }}
+        {{- if .Values.trigger.tls.enabled }}
+        - name: tls
+          secret:
+            secretName: {{ .Values.trigger.tls.secretName }}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bookrunner-trigger
+  namespace: bookrunner-system
+spec:
+  selector:
+    app: bookrunner-trigger
+  ports:
+    - name: webhook
+      port: 8080
+      targetPort: 8080

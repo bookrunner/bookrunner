@@ -1,0 +1,10 @@
+FROM debian:bookworm-slim
+ARG TARGETARCH
+ARG KUBECTL_VERSION=v1.32.0
+RUN apt-get update && apt-get install -y --no-install-recommends bash coreutils curl jq ca-certificates \
+    && curl -fsSL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${TARGETARCH}/kubectl" -o /usr/local/bin/kubectl \
+    && chmod 0755 /usr/local/bin/kubectl \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 65532 --create-home --home-dir /tmp/home --shell /usr/sbin/nologin runbook
+USER 65532:65532
+WORKDIR /tmp
