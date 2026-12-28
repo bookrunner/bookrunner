@@ -16,9 +16,11 @@ import (
 
 func main() {
 	var retention time.Duration
-	var protected, cpuRequest, memoryRequest, memoryLimit string
+	var runbooksNamespace, systemNamespace, protected, cpuRequest, memoryRequest, memoryLimit string
 	var leaderElection bool
 	flag.DurationVar(&retention, "retention", 168*time.Hour, "how long finished executions are kept")
+	flag.StringVar(&runbooksNamespace, "runbooks-namespace", "runbooks", "namespace for Runbooks, RunbookExecutions and Jobs")
+	flag.StringVar(&systemNamespace, "system-namespace", "bookrunner-system", "namespace the controller runs in")
 	flag.StringVar(&protected, "protected-namespaces", "kube-*,openshift,openshift-*,argocd,runbooks,bookrunner-system", "comma-separated protected namespaces")
 	flag.StringVar(&cpuRequest, "job-cpu-request", "50m", "CPU request for runbook Jobs")
 	flag.StringVar(&memoryRequest, "job-memory-request", "64Mi", "memory request for runbook Jobs")
@@ -29,6 +31,7 @@ func main() {
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+	controller.Configure(runbooksNamespace, systemNamespace)
 	cfg := controller.Options{
 		Retention:            retention,
 		ProtectedNamespaces:  splitCSV(protected),

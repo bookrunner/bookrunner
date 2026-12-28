@@ -39,6 +39,7 @@ charts:
 chart-lint: charts
 	helm lint charts/bookrunner-crds
 	helm lint charts/bookrunner
+	helm template bookrunner charts/bookrunner --set namespaces.runbooks=shared --set namespaces.system=shared --set createNamespaces=false > /dev/null
 
 e2e:
 	bash test/e2e/e2e.sh

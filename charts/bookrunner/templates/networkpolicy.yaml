@@ -2,7 +2,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: bookrunner-jobs
-  namespace: runbooks
+  namespace: {{ .Values.namespaces.runbooks }}
 spec:
   podSelector:
     matchLabels:
@@ -24,7 +24,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: bookrunner-trigger
-  namespace: bookrunner-system
+  namespace: {{ .Values.namespaces.system }}
 spec:
   podSelector:
     matchLabels:
@@ -40,7 +40,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: bookrunner-controller
-  namespace: bookrunner-system
+  namespace: {{ .Values.namespaces.system }}
 spec:
   podSelector:
     matchLabels:

@@ -2,9 +2,9 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: bookrunner-trigger
-  namespace: bookrunner-system
+  namespace: {{ .Values.namespaces.system }}
 spec:
-  replicas: 1
+  replicas: {{ .Values.trigger.replicas }}
   selector:
     matchLabels:
       app: bookrunner-trigger
@@ -14,11 +14,16 @@ spec:
         app: bookrunner-trigger
     spec:
       serviceAccountName: bookrunner-trigger
+      {{- with (include "bookrunner.podSettings" .) }}
+      {{- . | nindent 6 }}
+      {{- end }}
       containers:
         - name: trigger
           image: "{{ .Values.registry }}/{{ .Values.trigger.image }}:{{ .Values.trigger.tag }}"
           imagePullPolicy: IfNotPresent
           args:
+            - --runbooks-namespace={{ .Values.namespaces.runbooks }}
+            - --system-namespace={{ .Values.namespaces.system }}
             - --routes=/etc/bookrunner/routes/routes.yaml
             - --token=/etc/bookrunner/token/token
             - --token-previous=/etc/bookrunner/token/token-previous
@@ -26,6 +31,10 @@ spec:
             - --tls-cert=/etc/bookrunner/tls/tls.crt
             - --tls-key=/etc/bookrunner/tls/tls.key
             {{- end }}
+          {{- with .Values.trigger.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           ports:
             - name: webhook
               containerPort: 8080
@@ -75,7 +84,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: bookrunner-trigger
-  namespace: bookrunner-system
+  namespace: {{ .Values.namespaces.system }}
   labels:
     app: bookrunner-trigger
 spec:

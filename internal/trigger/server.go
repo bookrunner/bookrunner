@@ -35,12 +35,17 @@ const (
 
 // Server is the Alertmanager webhook.
 type Server struct {
-	Client     client.Client
-	Reader     client.Reader
-	RoutesPath string
-	TokenPath  string
-	PrevPath   string
-	Now        func() time.Time
+	// Namespace is where executions are created. Empty means "runbooks".
+	Namespace string
+	// RequestedBy is the trigger identity recorded on each execution. Empty
+	// means the default service account in bookrunner-system.
+	RequestedBy string
+	Client      client.Client
+	Reader      client.Reader
+	RoutesPath  string
+	TokenPath   string
+	PrevPath    string
+	Now         func() time.Time
 
 	mu     sync.RWMutex
 	config *Config
@@ -212,14 +217,14 @@ func (s *Server) applyAlert(ctx context.Context, item alert, result AlertExplana
 	exec := &v1alpha1.RunbookExecution{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      result.ExecutionName,
-			Namespace: "runbooks",
+			Namespace: s.namespace(),
 		},
 		Spec: v1alpha1.RunbookExecutionSpec{
 			RunbookRef: result.Runbook,
 			Params:     params,
 			Trigger: v1alpha1.Trigger{
 				Source:        "alertmanager",
-				RequestedBy:   "system:serviceaccount:bookrunner-system:bookrunner-trigger",
+				RequestedBy:   s.requestedBy(),
 				CorrelationID: item.Fingerprint,
 			},
 		},
@@ -306,4 +311,18 @@ func (s *Server) now() time.Time {
 		return s.Now()
 	}
 	return time.Now()
+}
+
+func (s *Server) namespace() string {
+	if s.Namespace != "" {
+		return s.Namespace
+	}
+	return "runbooks"
+}
+
+func (s *Server) requestedBy() string {
+	if s.RequestedBy != "" {
+		return s.RequestedBy
+	}
+	return "system:serviceaccount:bookrunner-system:bookrunner-trigger"
 }

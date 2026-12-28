@@ -8,8 +8,30 @@ import (
 )
 
 const (
-	NamespaceRunbooks = "runbooks"
+	defaultRunbooksNamespace   = "runbooks"
+	defaultControllerNamespace = "bookrunner-system"
+)
 
+var (
+	// NamespaceRunbooks is the only namespace the controller watches and writes
+	// executions, Jobs and Leases in. Set it once at startup with Configure.
+	NamespaceRunbooks = defaultRunbooksNamespace
+	// controllerNamespace holds the controller's leader election Lease.
+	controllerNamespace = defaultControllerNamespace
+)
+
+// Configure sets the runbooks namespace and the controller's own namespace.
+// Empty values keep the defaults. Call it before ManagerOptions and Setup.
+func Configure(runbooksNamespace, systemNamespace string) {
+	if runbooksNamespace != "" {
+		NamespaceRunbooks = runbooksNamespace
+	}
+	if systemNamespace != "" {
+		controllerNamespace = systemNamespace
+	}
+}
+
+const (
 	labelManagedBy   = "app.kubernetes.io/managed-by"
 	labelExecution   = "bookrunner.github.io/execution"
 	labelRunbook     = "bookrunner.github.io/runbook"
@@ -47,14 +69,13 @@ const (
 	scriptMount    = "/runbook"
 	containerName  = "script"
 
-	defaultRetention    = 168 * time.Hour
-	jobMissingGrace     = 60 * time.Second
-	defaultAccessWait   = 30 * time.Second
-	defaultSweepEvery   = 10 * time.Minute
-	defaultJobTimeout   = "5m"
-	indexRunbookRef     = "spec.runbookRef"
-	leaderElectionID    = "bookrunner-controller"
-	controllerNamespace = "bookrunner-system"
+	defaultRetention  = 168 * time.Hour
+	jobMissingGrace   = 60 * time.Second
+	defaultAccessWait = 30 * time.Second
+	defaultSweepEvery = 10 * time.Minute
+	defaultJobTimeout = "5m"
+	indexRunbookRef   = "spec.runbookRef"
+	leaderElectionID  = "bookrunner-controller"
 )
 
 var defaultProtectedNamespaces = []string{

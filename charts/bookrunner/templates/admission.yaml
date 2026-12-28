@@ -1,6 +1,6 @@
 {{- $exact := list }}
 {{- $prefixes := list }}
-{{- range .Values.protectedNamespaces }}
+{{- range (include "bookrunner.protected" . | fromJsonArray) }}
   {{- if hasSuffix "*" . }}
     {{- $prefixes = append $prefixes (trimSuffix "*" .) }}
   {{- else }}
@@ -44,8 +44,8 @@ spec:
         operations: ["CREATE", "UPDATE"]
         resources: ["runbooks", "runbookexecutions"]
   validations:
-    - expression: "object.metadata.namespace == 'runbooks'"
-      message: Runbook and RunbookExecution objects are allowed only in the runbooks namespace
+    - expression: "object.metadata.namespace == '{{ .Values.namespaces.runbooks }}'"
+      message: Runbook and RunbookExecution objects are allowed only in the {{ .Values.namespaces.runbooks }} namespace
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -69,7 +69,7 @@ spec:
         resources: ["rolebindings"]
   matchConditions:
     - name: controller-user
-      expression: "request.userInfo.username == 'system:serviceaccount:bookrunner-system:bookrunner-controller'"
+      expression: "request.userInfo.username == 'system:serviceaccount:{{ .Values.namespaces.system }}:bookrunner-controller'"
   variables:
     - name: binding
       expression: "request.operation == 'DELETE' ? oldObject : object"

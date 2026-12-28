@@ -30,6 +30,12 @@ Two independent services that **never call each other**. The `RunbookExecution` 
 - **Admission policies**: `config/admission/policies.yaml` and `charts/bookrunner/templates/admission.yaml`.
 - **Charts**: `charts/bookrunner-crds` (CRDs) and `charts/bookrunner` (services, RBAC, network policy, alerts). Routes ConfigMap and webhook token Secret are deliberately not in the chart.
 
+### Namespaces
+
+The runbooks namespace and the services' namespace are configurable (`--runbooks-namespace`, `--system-namespace` on both binaries; chart values `namespaces.runbooks` and `namespaces.system`). Defaults are `runbooks` and `bookrunner-system`, and both may be the same namespace. In the controller, `NamespaceRunbooks` is a package variable set once by `controller.Configure`; never hardcode either name. The chart adds both namespaces to the protected list itself.
+
+`/company/` is git-ignored and holds our site-specific deployment files (values, Dockerfiles, routes, runbooks). Never commit anything from it, and keep site-specific values out of the chart.
+
 ### Import isolation (enforced)
 
 `internal/trigger` + `cmd/trigger` must not import `internal/controller` or `cmd/controller`, and vice versa. Enforced by `depguard` in `.golangci.yml` and by `internal/isolation_test.go`. Shared code belongs in `api/` or `internal/rules`, not in either service.

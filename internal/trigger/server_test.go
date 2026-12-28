@@ -671,3 +671,22 @@ func postPath(handler http.Handler, path, token string, body []byte) *httptest.R
 	handler.ServeHTTP(rec, req)
 	return rec
 }
+
+func TestConfiguredNamespaceAndIdentity(t *testing.T) {
+	srv, kube := testServer(t)
+	srv.Namespace = "custom-ns"
+	srv.RequestedBy = "system:serviceaccount:custom-ns:bookrunner-trigger"
+	if rec := post(srv.Handler(), "secret", samplePayload("BookrunnerTest", "fp-ns", time.Now())); rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	var list v1alpha1.RunbookExecutionList
+	if err := kube.List(context.Background(), &list, client.InNamespace("custom-ns")); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Items) != 1 {
+		t.Fatalf("executions in custom-ns = %d", len(list.Items))
+	}
+	if got := list.Items[0].Spec.Trigger.RequestedBy; got != srv.RequestedBy {
+		t.Fatalf("requestedBy = %q", got)
+	}
+}

@@ -115,7 +115,7 @@ func (s *Server) evaluateAlert(ctx context.Context, item alert) (AlertExplanatio
 	out.Message = "the webhook would create this execution"
 	if s.Client != nil {
 		var existing v1alpha1.RunbookExecution
-		err := s.Client.Get(ctx, types.NamespacedName{Namespace: "runbooks", Name: out.ExecutionName}, &existing)
+		err := s.Client.Get(ctx, types.NamespacedName{Namespace: s.namespace(), Name: out.ExecutionName}, &existing)
 		if err == nil {
 			out.ExecutionExists = true
 			out.WouldCreate = false

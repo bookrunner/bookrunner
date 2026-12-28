@@ -2,7 +2,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: bookrunner-controller
-  namespace: bookrunner-system
+  namespace: {{ .Values.namespaces.system }}
 spec:
   replicas: {{ .Values.controller.replicas }}
   selector:
@@ -14,17 +14,26 @@ spec:
         app: bookrunner-controller
     spec:
       serviceAccountName: bookrunner-controller
+      {{- with (include "bookrunner.podSettings" .) }}
+      {{- . | nindent 6 }}
+      {{- end }}
       containers:
         - name: controller
           image: "{{ .Values.registry }}/{{ .Values.controller.image }}:{{ .Values.controller.tag }}"
           imagePullPolicy: IfNotPresent
           args:
             - --retention={{ .Values.controller.retention }}
-            - --protected-namespaces={{ join "," .Values.protectedNamespaces }}
+            - --protected-namespaces={{ join "," (include "bookrunner.protected" . | fromJsonArray) }}
             - --leader-elect=true
+            - --runbooks-namespace={{ .Values.namespaces.runbooks }}
+            - --system-namespace={{ .Values.namespaces.system }}
             - --job-cpu-request={{ .Values.jobResources.requests.cpu }}
             - --job-memory-request={{ .Values.jobResources.requests.memory }}
             - --job-memory-limit={{ .Values.jobResources.limits.memory }}
+          {{- with .Values.controller.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           ports:
             - name: health
               containerPort: 8081
@@ -48,7 +57,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: bookrunner-controller
-  namespace: bookrunner-system
+  namespace: {{ .Values.namespaces.system }}
   labels:
     app: bookrunner-controller
 spec:

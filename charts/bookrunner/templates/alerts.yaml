@@ -4,7 +4,7 @@ apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
   name: bookrunner-alerts
-  namespace: bookrunner-system
+  namespace: {{ .Values.namespaces.system }}
   {{- with .Values.prometheus.labels }}
   labels:
     {{- range $key, $value := . }}
@@ -38,7 +38,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: bookrunner-alerts
-  namespace: bookrunner-system
+  namespace: {{ .Values.namespaces.system }}
 data:
   alerts.yaml: |
     groups:

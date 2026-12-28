@@ -1,9 +1,13 @@
+{{- if .Values.createNamespaces }}
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: runbooks
+  name: {{ .Values.namespaces.runbooks }}
+{{- if ne .Values.namespaces.runbooks .Values.namespaces.system }}
 ---
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: bookrunner-system
+  name: {{ .Values.namespaces.system }}
+{{- end }}
+{{- end }}

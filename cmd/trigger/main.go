@@ -20,7 +20,9 @@ import (
 )
 
 func main() {
-	var routesPath, tokenPath, prevPath, tlsCert, tlsKey string
+	var runbooksNamespace, systemNamespace, routesPath, tokenPath, prevPath, tlsCert, tlsKey string
+	flag.StringVar(&runbooksNamespace, "runbooks-namespace", "runbooks", "namespace to create RunbookExecutions in")
+	flag.StringVar(&systemNamespace, "system-namespace", "bookrunner-system", "namespace the trigger service runs in")
 	flag.StringVar(&routesPath, "routes", "/etc/bookrunner/routes.yaml", "route configuration file")
 	flag.StringVar(&tokenPath, "token", "/etc/bookrunner/token/token", "current webhook token")
 	flag.StringVar(&prevPath, "token-previous", "/etc/bookrunner/token/token-previous", "previous webhook token")
@@ -42,11 +44,13 @@ func main() {
 
 	trigger.RegisterMetrics(prometheus.DefaultRegisterer)
 	server := &trigger.Server{
-		Client:     kube,
-		Reader:     kube,
-		RoutesPath: routesPath,
-		TokenPath:  tokenPath,
-		PrevPath:   prevPath,
+		Namespace:   runbooksNamespace,
+		RequestedBy: "system:serviceaccount:" + systemNamespace + ":bookrunner-trigger",
+		Client:      kube,
+		Reader:      kube,
+		RoutesPath:  routesPath,
+		TokenPath:   tokenPath,
+		PrevPath:    prevPath,
 	}
 	if err := server.LoadInitial(); err != nil {
 		ctrl.Log.Error(err, "invalid route file")
