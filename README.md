@@ -40,6 +40,14 @@ The chart creates the `runbooks` and `bookrunner-system` namespaces. Create the 
 
 If the cluster has the Prometheus Operator CRDs, the chart also installs a `PrometheusRule` and `ServiceMonitor`s. Set `prometheus.labels` to the labels kube-prometheus-stack selects, for example `release: kube-prometheus-stack`.
 
+To send alerts to the trigger without editing the Alertmanager's own configuration, enable the optional `AlertmanagerConfig`:
+
+```bash
+helm upgrade --install bookrunner charts/bookrunner --set alertmanagerConfig.enabled=true --set 'alertmanagerConfig.alerts={KubeJobFailed}'
+```
+
+It sends the listed alerts to the trigger and keeps routing them to the other receivers (`continue: true`). The Alertmanager must pick it up from the chart's namespace and must not add a namespace matcher to it: with the default `alertmanagerConfigMatcherStrategy` (`OnNamespace`) the route only matches alerts of that namespace, so set the strategy to `None` and check the route in `/api/v2/status`.
+
 Sample runbooks and executions are in `specs/sample-runbooks.yaml` and `specs/sample-executions.yaml`. On kind, `requestedBy` is `kubernetes-admin`. Check the local user with `kubectl auth whoami`.
 
 To see which runbook an alert would start, without creating an execution:

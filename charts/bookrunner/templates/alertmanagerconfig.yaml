@@ -1,0 +1,35 @@
+{{- if .Values.alertmanagerConfig.enabled }}
+{{- $alerts := .Values.alertmanagerConfig.alerts }}
+{{- if not $alerts }}
+{{- fail "alertmanagerConfig.alerts must list at least one alert name" }}
+{{- end }}
+{{- $scheme := ternary "https" "http" .Values.trigger.tls.enabled }}
+apiVersion: monitoring.coreos.com/v1alpha1
+kind: AlertmanagerConfig
+metadata:
+  name: bookrunner
+  namespace: {{ .Values.namespaces.system }}
+spec:
+  route:
+    receiver: bookrunner
+    matchers:
+      - name: alertname
+        value: {{ join "|" $alerts | quote }}
+        matchType: "=~"
+    # Keep routing the alert to the receivers that come after this one.
+    continue: true
+    groupBy: ["..."]
+    groupWait: {{ .Values.alertmanagerConfig.groupWait }}
+    repeatInterval: {{ .Values.alertmanagerConfig.repeatInterval }}
+  receivers:
+    - name: bookrunner
+      webhookConfigs:
+        - url: {{ $scheme }}://bookrunner-trigger.{{ .Values.namespaces.system }}.svc:8080/webhook/alertmanager
+          sendResolved: true
+          httpConfig:
+            authorization:
+              type: Bearer
+              credentials:
+                name: {{ .Values.webhookToken.secretName }}
+                key: token
+{{- end }}
