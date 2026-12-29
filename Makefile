@@ -40,6 +40,7 @@ chart-lint: charts
 	helm lint charts/bookrunner-crds
 	helm lint charts/bookrunner
 	helm template bookrunner charts/bookrunner --set namespaces.runbooks=shared --set namespaces.system=shared --set createNamespaces=false > /dev/null
+	helm template bookrunner charts/bookrunner --set alertmanagerConfig.enabled=true --set 'alertmanagerConfig.alerts={KubeJobFailed}' > /dev/null
 
 e2e:
 	bash test/e2e/e2e.sh

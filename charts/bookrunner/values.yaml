@@ -42,3 +42,15 @@ webhookToken:
 prometheus:
   enabled: true
   labels: {}
+# Optional prometheus-operator AlertmanagerConfig that sends the listed alerts to the trigger
+# service. It is created in the system namespace and reads the webhook token from
+# webhookToken.secretName (key "token") there.
+# The Alertmanager must select it: if its alertmanagerConfigMatcherStrategy is the default
+# (OnNamespace), the route only matches alerts whose own namespace label is the system
+# namespace, so set it to None and check the generated route with /api/v2/status.
+alertmanagerConfig:
+  enabled: false
+  # Alert names to send, for example [KubeJobFailed]. Required when enabled.
+  alerts: []
+  groupWait: 30s
+  repeatInterval: 3m
