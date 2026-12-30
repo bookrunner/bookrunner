@@ -2,6 +2,7 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -18,7 +19,9 @@ func main() {
 	var retention time.Duration
 	var runbooksNamespace, systemNamespace, protected, cpuRequest, memoryRequest, memoryLimit string
 	var leaderElection bool
+	var maxConcurrent int
 	flag.DurationVar(&retention, "retention", 168*time.Hour, "how long finished executions are kept")
+	flag.IntVar(&maxConcurrent, "max-concurrent-executions", 10, "how many executions may be active at once")
 	flag.StringVar(&runbooksNamespace, "runbooks-namespace", "runbooks", "namespace for Runbooks, RunbookExecutions and Jobs")
 	flag.StringVar(&systemNamespace, "system-namespace", "bookrunner-system", "namespace the controller runs in")
 	flag.StringVar(&protected, "protected-namespaces", "kube-*,openshift,openshift-*,argocd,runbooks,bookrunner-system", "comma-separated protected namespaces")
@@ -29,13 +32,18 @@ func main() {
 	opts := zap.Options{Development: false}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
+	if maxConcurrent < 1 || maxConcurrent > 500 {
+		fmt.Fprintf(os.Stderr, "max-concurrent-executions must be between 1 and 500\n")
+		os.Exit(1)
+	}
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 	controller.Configure(runbooksNamespace, systemNamespace)
 	cfg := controller.Options{
-		Retention:            retention,
-		ProtectedNamespaces:  splitCSV(protected),
-		EnableLeaderElection: leaderElection,
+		Retention:               retention,
+		ProtectedNamespaces:     splitCSV(protected),
+		EnableLeaderElection:    leaderElection,
+		MaxConcurrentExecutions: int32(maxConcurrent),
 		JobResources: corev1.ResourceRequirements{
 			Requests: corev1.ResourceList{
 				corev1.ResourceCPU:    resource.MustParse(cpuRequest),
@@ -46,7 +54,10 @@ func main() {
 			},
 		},
 	}
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), controller.ManagerOptions(cfg))
+	restCfg := ctrl.GetConfigOrDie()
+	restCfg.QPS = 50
+	restCfg.Burst = 100
+	mgr, err := ctrl.NewManager(restCfg, controller.ManagerOptions(cfg))
 	if err != nil {
 		ctrl.Log.Error(err, "unable to start manager")
 		os.Exit(1)

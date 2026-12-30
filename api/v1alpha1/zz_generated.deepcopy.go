@@ -54,6 +54,12 @@ func (in *Policy) DeepCopyInto(out *Policy) {
 		copy(*out, *in)
 	}
 	out.Limit = in.Limit
+	out.TotalLimit = in.TotalLimit
+	if in.PauseAfterFailures != nil {
+		in, out := &in.PauseAfterFailures, &out.PauseAfterFailures
+		*out = new(int32)
+		**out = **in
+	}
 	in.Scope.DeepCopyInto(&out.Scope)
 }
 
@@ -337,6 +343,10 @@ func (in *RunbookStatus) DeepCopyInto(out *RunbookStatus) {
 		for i := range *in {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
+	}
+	if in.FailuresCountedSince != nil {
+		in, out := &in.FailuresCountedSince, &out.FailuresCountedSince
+		*out = (*in).DeepCopy()
 	}
 }
 

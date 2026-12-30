@@ -10,6 +10,7 @@ import (
 
 type auditEntry struct {
 	Audit             bool              `json:"audit"`
+	Event             string            `json:"event"`
 	Time              string            `json:"time"`
 	Execution         string            `json:"execution,omitempty"`
 	ExecutionUID      string            `json:"executionUID,omitempty"`
@@ -35,6 +36,7 @@ type auditEntry struct {
 func writeAudit(exec *v1alpha1.RunbookExecution) {
 	entry := auditEntry{
 		Audit:         true,
+		Event:         "phase",
 		Time:          time.Now().UTC().Format(time.RFC3339Nano),
 		Execution:     exec.Name,
 		ExecutionUID:  string(exec.UID),
@@ -62,6 +64,19 @@ func writeAudit(exec *v1alpha1.RunbookExecution) {
 				entry.Params[k] = string(v)
 			}
 		}
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(entry)
+}
+
+func writeRunbookAudit(rb *v1alpha1.Runbook, event, reason, message string) {
+	entry := auditEntry{
+		Audit:             true,
+		Event:             event,
+		Time:              time.Now().UTC().Format(time.RFC3339Nano),
+		Runbook:           rb.Name,
+		RunbookGeneration: rb.Generation,
+		Reason:            reason,
+		Message:           message,
 	}
 	_ = json.NewEncoder(os.Stdout).Encode(entry)
 }

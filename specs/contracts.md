@@ -66,18 +66,23 @@ One pure function evaluates an execution and returns the first rule that does no
 |---|---|---|
 | 1 | The Runbook exists (Q28) | Rejected, `RunbookNotFound`, immediately |
 | 2 | The start deadline has not passed | Expired, `StartDeadlinePassed` |
-| 3a | The controller has processed the Runbook's current generation | Stays Pending, `WaitingForRunbook` |
+| 3a | The controller has processed the Runbook's current generation **and its latest resume request** | Stays Pending, `WaitingForRunbook` |
 | 3b | The Runbook is `Ready` | Rejected, `RunbookNotReady` |
-| 4 | The Runbook is not suspended (Q46) | Rejected, `Suspended` |
+| 4a | The Runbook is not suspended (Q46) | Rejected, `Suspended` |
+| 4b | The Runbook is not paused | Rejected, `RunbookPaused` |
 | 5 | The requester is allowed | Rejected, `RequesterNotAllowed` |
 | 6 | Parameters and target are valid | Rejected, `InvalidParams` |
 | 7 | The target namespace exists, is in scope and is not protected (R5) | Rejected, `OutOfScope` |
-| 8 | The lock on the target is free, or already held by this execution (R1) | Stays Pending, `WaitingForLock` |
-| 9 | The limit is not reached | Rejected, `LimitReached` |
+| 8 | The limit for this target is not reached | Rejected, `LimitReached` |
+| 9 | The total limit is not reached | Rejected, `TotalLimitReached` |
+| 10 | There is capacity for another run | Pending, `WaitingForCapacity` |
+| 11 | The lock is free, or already held by this execution (R1) | Stays Pending, `WaitingForLock` |
 
-- **Rule 3a** passes when the `Ready` condition exists and its `observedGeneration` equals the Runbook's `metadata.generation`.
+- **Rule 3a** passes when the `Ready` condition exists and its `observedGeneration` equals the Runbook's `metadata.generation`, and the annotation `bookrunner.github.io/resume-request` is empty or equal to `status.lastResumeRequest`.
+- **Rule 4b** fails if `Paused` is `True`, or if the pause function says that the runbook must be paused.
 - **Rule 7** always reads the Namespace object, even if the scope is `["*"]`. A missing namespace is rejected, not retried.
-- **Rule 8** passes for the holder, which is the execution whose UID is the Lease's `holderIdentity`. Otherwise the check after taking the lock would always fail.
+- **Rule 11** passes for the holder, which is the execution whose UID is the Lease's `holderIdentity`. Otherwise the check after taking the lock would always fail.
+- If neither capacity nor the lock is available, the reason is `WaitingForCapacity`.
 - API errors are never a rejection. The controller tries again until the deadline.
 - Changes to a Runbook must trigger a new evaluation of its Pending executions.
 
@@ -87,12 +92,12 @@ One pure function evaluates an execution and returns the first rule that does no
 
 | Phase | Reasons |
 |---|---|
-| Pending | `WaitingForRunbook`, `WaitingForLock`, `PreparingAccess`, `Starting` |
+| Pending | `WaitingForRunbook`, `WaitingForCapacity`, `WaitingForLock`, `PreparingAccess`, `Starting` |
 | Running | `JobCreated` |
 | Succeeded | `Completed` |
 | Skipped | `NothingToDo` |
 | Failed | `ScriptFailed`, `Timeout`, `ImagePullFailed`, `PodNotStarted`, `AccessSetupFailed`, `JobCreationFailed`, `JobMissing` |
-| Rejected | `RunbookNotFound`, `RunbookNotReady`, `Suspended`, `RequesterNotAllowed`, `InvalidParams`, `OutOfScope`, `LimitReached` |
+| Rejected | `RunbookNotFound`, `RunbookNotReady`, `Suspended`, `RunbookPaused`, `RequesterNotAllowed`, `InvalidParams`, `OutOfScope`, `LimitReached`, `TotalLimitReached` |
 | Expired | `StartDeadlinePassed` |
 
 **Pending reasons (R4)**
@@ -100,7 +105,8 @@ One pure function evaluates an execution and returns the first rule that does no
 | Reason | Written when |
 |---|---|
 | `WaitingForRunbook` | Rule 3a does not pass |
-| `WaitingForLock` | Rule 8 does not pass |
+| `WaitingForCapacity` | Rule 10 does not pass |
+| `WaitingForLock` | Rule 11 does not pass |
 | `PreparingAccess` | All rules pass, before the temporary objects are created (step 5) |
 | `Starting` | Together with `jobName`, before the Job is created (step 7) |
 
@@ -119,7 +125,15 @@ The full script is not copied into the status. It is in the execution's immutabl
 - The limit applies per Runbook and resolved target.
 - Every execution with `startedAt` set counts, whatever its result or mode. That includes exit code 10, failures and dry runs. This is intended: a dry run then shows how often `Auto` would really run.
 - It counts executions whose `startedAt` lies within the window, looking back from now.
-- **A busy target makes an execution wait. A reached limit rejects it.** Nothing else waits.
+- **A busy target or missing capacity makes an execution wait. A reached limit rejects it.**
+
+| | `limit` | `totalLimit` |
+|---|---|---|
+| Applies to | One runbook and one target | One runbook, all targets |
+| Counts started runs within the window | Yes | Yes |
+| Counts active runs that have not started | No. The lock allows only one per target | Yes. Otherwise many could pass before the first one starts |
+| Counts dry runs, manual runs, exit code 10 and failures | Yes | Yes |
+| Counts runs that never started and have ended | No | No |
 
 There is no cooldown in the MVP. It would do nearly the same as the limit, and it would reject useful runs: if three pods of one Deployment fail together, three executions target the same Deployment, and each should get its turn.
 
@@ -161,11 +175,23 @@ Two replicas with leader election by default. Leader election avoids duplicate w
 
 All reads in this sequence go directly to the API server, not to the cache.
 
-1. Evaluate rules 1 to 7. Most rejections end here, without a lock.
+1. Evaluate rules 1 to 10. Most rejections end here, without a lock. An execution that is rejected or waits for capacity never takes the lock.
 2. Add the finalizer.
 3. Take the lock. Release any other lock this execution still holds.
-4. Evaluate all rules with the current Runbook and existing executions. If the resolved target is not the one that was locked, release that lock and start again.
+4. Evaluate all rules with the current Runbook and existing executions. If the resolved target is not the one that was locked, release everything and start again.
 5. Set reason `PreparingAccess`. Create the service account, the RoleBinding and the ConfigMap with the script. If `clusterRoleName` or the target namespace has changed, replace the RoleBinding.
+
+**An execution that is not active holds nothing.** If a rule fails in step 1, 3 or 4, the controller first removes the RoleBinding, the service account, the script ConfigMap, every lock this execution holds, and the annotation `bookrunner.github.io/access-started-at`. Only then does it write the new status.
+
+The controller holds one lock inside its process from the direct list of executions in step 4 until `PreparingAccess` is written. The ClusterRole check happens inside that lock.
+
+During `PreparingAccess` the controller evaluates the rules again every second, in this order:
+
+1. Rules 1 and 2. If one fails, the run ends and everything is released.
+2. Rule 3a. If it fails, the execution stays in `PreparingAccess` and is evaluated again after 1 second. Nothing is created, removed or written, and it still uses capacity.
+3. Does it still hold the lock for the target that the current Runbook gives? If not, everything is released, and it is evaluated in the same round like a new execution, with all rules. If the target cannot be worked out, rule 6 rejects it.
+4. Rules 3b to 7. If one fails, the run is rejected and everything is released.
+5. Rules 8 to 11 pass. The execution met the limits when it entered `PreparingAccess`, and it holds the lock.
 6. Wait until the access is active.
 7. Write `status.resolved`, `status.jobName` and reason `Starting`.
 8. Create the Job.
@@ -293,7 +319,9 @@ The controller reconciles Runbooks in chunk 3 and sets the `Ready` condition. `R
 | `UnknownPlaceholder` | The target uses an undeclared parameter |
 | `ClusterRoleNotFound` | The ClusterRole does not exist |
 | `ClusterRoleNotAllowed` | See "Roles a runbook may use" |
-| `RetentionTooShort` | The limit window is longer than the retention |
+| `RetentionTooShort` | The `limit` or `totalLimit` window is longer than the retention |
+
+The controller also sets the `Paused` condition. `Paused=True` has reason `ConsecutiveFailures`. `Paused=False` has reason `NotPaused`, `SpecChanged` or `Resumed`.
 
 ## 7. Retention (Q84)
 
@@ -386,7 +414,7 @@ hash    = first 12 hex characters of
 
 The response is JSON with one entry per alert: `result`, `route`, `runbook`, `params`, `owner`, `executionName`, `wouldCreate` and `executionExists`. `result` is `matched` when the webhook would create or reuse an execution. Other values match the webhook counters: `resolved`, `internal`, `too_old`, `no_route` and `missing_value`. A missing parameter also names `missingParam` and `missingField`.
 
-Explain does not check Runbook `Ready`, suspend, `allowedRequesters`, scope, lock or limit. Those remain controller decisions after an execution exists. Explain does not increment `bookrunner_trigger_alerts_total`. Invalid JSON is 400, a missing or wrong token is 401, and an API error during owner lookup or the existence check is 503.
+Explain does not check Runbook `Ready`, suspend, pausing, `allowedRequesters`, scope, lock, limit, total limit or capacity. Those remain controller decisions after an execution exists. Explain does not increment `bookrunner_trigger_alerts_total`. Invalid JSON is 400, a missing or wrong token is 401, and an API error during owner lookup or the existence check is 503.
 
 ### Authentication (Q63)
 
@@ -423,6 +451,15 @@ kubectl -n runbooks get runbooks -o name | xargs -I{} \
 ```
 
 Suspending does not stop a Job that is already running. Deleting its execution does.
+
+To resume a paused runbook, change its spec or annotate it:
+
+```bash
+kubectl -n runbooks annotate runbook sample-failure --overwrite \
+  bookrunner.github.io/resume-request="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+```
+
+The annotation value is only compared with `status.lastResumeRequest`. The controller does not change `spec.suspended` or the annotation.
 
 ## 12. Sample runbooks and script image (Q81, Q87, Q99)
 
@@ -473,6 +510,8 @@ Nothing here blocks development.
 | Leader election Lease, in `bookrunner-system` | `bookrunner-controller` |
 | Service accounts, in `bookrunner-system` | `bookrunner-controller`, `bookrunner-trigger` |
 | Annotation on the lock with the holder's name | `bookrunner.github.io/execution` |
+| Resume request annotation | `bookrunner.github.io/resume-request` |
+| Access setup annotation | `bookrunner.github.io/access-started-at` |
 | Routes ConfigMap and key | `bookrunner-routes`, `routes.yaml` |
 | Webhook token Secret and keys | `bookrunner-webhook-token`, `token` and optionally `token-previous` |
 
@@ -494,6 +533,9 @@ Nothing here blocks development.
 | `bookrunner_execution_duration_seconds` | Histogram, from `startedAt` to `finishedAt`. Buckets run from 1 second to 24 hours | `runbook`, `mode` |
 | `bookrunner_execution_last_failure_timestamp_seconds` | Gauge | `runbook` |
 | `bookrunner_cleanup_blocked` | Gauge, number of runs whose pod cannot be confirmed as stopped | none |
+| `bookrunner_executions_active` | Gauge, executions that use capacity | `runbook` |
+| `bookrunner_executions_waiting` | Gauge, Pending executions that are not active | `reason` |
+| `bookrunner_runbook_paused` | Gauge, 0 or 1 | `runbook` |
 | `bookrunner_trigger_alerts_total` | Counter | `source`, `route`, `result` |
 | `bookrunner_trigger_routes_valid` | Gauge, 1 or 0 for the latest route file | none |
 
@@ -508,6 +550,8 @@ Nothing here blocks development.
 | `BookrunnerCleanupBlocked` | `bookrunner_cleanup_blocked > 0` for 10 minutes |
 | `BookrunnerRoutesInvalid` | `bookrunner_trigger_routes_valid == 0` for 5 minutes |
 | `BookrunnerExecutionRefused` | `increase(bookrunner_trigger_alerts_total{result="refused"}[15m]) > 0` |
+| `BookrunnerRunbookPaused` | `max by (runbook) (bookrunner_runbook_paused) == 1` |
+| `BookrunnerStormRejected` | `sum by (runbook) (increase(bookrunner_executions_total{reason="TotalLimitReached"}[15m])) > 0` |
 
 - The failure alert uses a timestamp because `increase()` misses the first failure of a new series.
 - To catch the first refusal, the trigger service sets the `refused` counter of each route to 0 when it loads the routes.
@@ -516,4 +560,4 @@ Nothing here blocks development.
 
 **Audit log**
 
-One JSON line on standard output for every phase change, with these fields: `audit` (always `true`), `time`, `execution`, `executionUID`, `runbook`, `runbookGeneration`, `mode`, `targetNamespace`, `targetKind`, `targetName`, `params`, `source`, `requestedBy`, `correlationId`, `phase`, `reason`, `message`, `jobName`, `image`, `scriptHash` and `exitCode`. Fields without a value are left out. Parameters must therefore never contain secrets.
+One JSON line on standard output for every phase change, with these fields: `audit` (always `true`), `event` (`phase`, `paused` or `resumed`), `time`, `execution`, `executionUID`, `runbook`, `runbookGeneration`, `mode`, `targetNamespace`, `targetKind`, `targetName`, `params`, `source`, `requestedBy`, `correlationId`, `phase`, `reason`, `message`, `jobName`, `image`, `scriptHash` and `exitCode`. Fields without a value are left out. Parameters must therefore never contain secrets. Pausing and resuming write a line with `event` set to `paused` or `resumed`, and with `runbook`, `runbookGeneration`, `reason` and `message`.

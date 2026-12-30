@@ -16,11 +16,12 @@ import (
 
 // Options configures the controller manager.
 type Options struct {
-	Retention            time.Duration
-	ProtectedNamespaces  []string
-	JobResources         corev1.ResourceRequirements
-	AccessTimeout        time.Duration
-	EnableLeaderElection bool
+	Retention               time.Duration
+	ProtectedNamespaces     []string
+	JobResources            corev1.ResourceRequirements
+	AccessTimeout           time.Duration
+	MaxConcurrentExecutions int32
+	EnableLeaderElection    bool
 }
 
 // NewScheme registers the types the controller uses.
@@ -44,13 +45,17 @@ func Setup(mgr ctrl.Manager, opts Options) error {
 		return fmt.Errorf("runbook controller: %w", err)
 	}
 	if err := (&ExecutionReconciler{
-		Client:              mgr.GetClient(),
-		APIReader:           mgr.GetAPIReader(),
-		ProtectedNamespaces: opts.ProtectedNamespaces,
-		JobResources:        opts.JobResources,
-		AccessTimeout:       opts.AccessTimeout,
+		Client:                  mgr.GetClient(),
+		APIReader:               mgr.GetAPIReader(),
+		ProtectedNamespaces:     opts.ProtectedNamespaces,
+		JobResources:            opts.JobResources,
+		AccessTimeout:           opts.AccessTimeout,
+		MaxConcurrentExecutions: opts.MaxConcurrentExecutions,
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("execution controller: %w", err)
+	}
+	if err := mgr.Add(&GaugeReporter{Client: mgr.GetClient()}); err != nil {
+		return fmt.Errorf("metrics: %w", err)
 	}
 	if err := mgr.Add(&Maintenance{
 		Client:    mgr.GetClient(),

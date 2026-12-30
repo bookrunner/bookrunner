@@ -33,6 +33,14 @@ spec:
           expr: increase(bookrunner_trigger_alerts_total{result="refused"}[15m]) > 0
           labels:
             bookrunner_internal: "true"
+        - alert: BookrunnerRunbookPaused
+          expr: max by (runbook) (bookrunner_runbook_paused) == 1
+          labels:
+            bookrunner_internal: "true"
+        - alert: BookrunnerStormRejected
+          expr: sum by (runbook) (increase(bookrunner_executions_total{reason="TotalLimitReached"}[15m])) > 0
+          labels:
+            bookrunner_internal: "true"
 {{- else }}
 apiVersion: v1
 kind: ConfigMap
@@ -60,6 +68,14 @@ data:
               bookrunner_internal: "true"
           - alert: BookrunnerExecutionRefused
             expr: increase(bookrunner_trigger_alerts_total{result="refused"}[15m]) > 0
+            labels:
+              bookrunner_internal: "true"
+          - alert: BookrunnerRunbookPaused
+            expr: max by (runbook) (bookrunner_runbook_paused) == 1
+            labels:
+              bookrunner_internal: "true"
+          - alert: BookrunnerStormRejected
+            expr: sum by (runbook) (increase(bookrunner_executions_total{reason="TotalLimitReached"}[15m])) > 0
             labels:
               bookrunner_internal: "true"
 {{- end }}

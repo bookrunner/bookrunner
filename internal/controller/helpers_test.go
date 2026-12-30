@@ -20,11 +20,14 @@ func sampleRunbook(name, mode, script string) *v1alpha1.Runbook {
 			},
 			Target: v1alpha1.Target{Namespace: "$(RB_NAMESPACE)", Kind: "Deployment", Name: "$(RB_NAME)"},
 			Policy: v1alpha1.Policy{
-				AllowedRequesters: []v1alpha1.Requester{v1alpha1.Requester(testUser), "kubernetes-admin"},
-				Scope:             v1alpha1.Scope{IncludedNamespaces: []v1alpha1.NamePattern{"*"}},
-				Limit:             v1alpha1.Limit{Count: 100, Window: "1h"},
-				StartWithin:       "30m",
-				Mode:              mode,
+				AllowedRequesters:  []v1alpha1.Requester{v1alpha1.Requester(testUser), "kubernetes-admin"},
+				Scope:              v1alpha1.Scope{IncludedNamespaces: []v1alpha1.NamePattern{"*"}},
+				Limit:              v1alpha1.Limit{Count: 100, Window: "1h"},
+				TotalLimit:         v1alpha1.Limit{Count: 100, Window: "1h"},
+				MaxConcurrent:      100,
+				PauseAfterFailures: ptrInt32(0),
+				StartWithin:        "30m",
+				Mode:               mode,
 			},
 			Job: v1alpha1.RunbookJob{
 				Image:           "example:dev",
@@ -64,6 +67,8 @@ func sampleRole() *rbacv1.ClusterRole {
 func defaultParams() map[string]v1alpha1.ParamValue {
 	return map[string]v1alpha1.ParamValue{"RB_NAMESPACE": "default"}
 }
+
+func ptrInt32(v int32) *int32 { return &v }
 
 func envMapFromCore(vars []corev1.EnvVar) map[string]string {
 	out := map[string]string{}

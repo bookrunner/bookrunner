@@ -218,6 +218,14 @@ spec:
                     - count
                     - window
                     type: object
+                  maxConcurrent:
+                    default: 5
+                    description: MaxConcurrent caps how many executions of this runbook
+                      may be active at once.
+                    format: int32
+                    maximum: 100
+                    minimum: 1
+                    type: integer
                   mode:
                     default: DryRun
                     description: Mode is DryRun or Auto. DryRun relies on the script,
@@ -226,6 +234,15 @@ spec:
                     - DryRun
                     - Auto
                     type: string
+                  pauseAfterFailures:
+                    default: 3
+                    description: |-
+                      PauseAfterFailures pauses the runbook after this many consecutive failures.
+                      0 turns pausing off. It is a pointer so that a Go client can store 0.
+                    format: int32
+                    maximum: 20
+                    minimum: 0
+                    type: integer
                   scope:
                     description: Scope limits which targets the runbook may act on.
                     properties:
@@ -378,6 +395,33 @@ spec:
                     x-kubernetes-validations:
                     - message: must be greater than zero
                       rule: duration(self) > duration('0s')
+                  totalLimit:
+                    default:
+                      count: 20
+                      window: 1h
+                    description: TotalLimit caps the number of runs of this runbook
+                      across all targets.
+                    properties:
+                      count:
+                        description: Count is the maximum number of runs within Window.
+                        format: int32
+                        maximum: 1000
+                        minimum: 1
+                        type: integer
+                      window:
+                        description: |-
+                          Window is the period over which runs are counted, looking back from now.
+                          It must not be longer than the controller's execution retention.
+                        maxLength: 32
+                        pattern: ^([0-9]+(s|m|h))+$
+                        type: string
+                        x-kubernetes-validations:
+                        - message: must be greater than zero
+                          rule: duration(self) > duration('0s')
+                    required:
+                    - count
+                    - window
+                    type: object
                 required:
                 - allowedRequesters
                 - scope
@@ -495,6 +539,16 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              failuresCountedSince:
+                description: |-
+                  FailuresCountedSince ignores finished executions at or before this time
+                  when deciding whether to pause the runbook.
+                format: date-time
+                type: string
+              lastResumeRequest:
+                description: LastResumeRequest is the last processed value of the
+                  resume-request annotation.
+                type: string
               observedGeneration:
                 description: ObservedGeneration is the generation the conditions refer
                   to.

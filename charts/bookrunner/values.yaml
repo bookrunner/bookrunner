@@ -14,6 +14,7 @@ controller:
   tag: dev
   replicas: 2
   retention: 168h
+  maxConcurrentExecutions: 10
   resources: {}
 trigger:
   image: trigger

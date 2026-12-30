@@ -56,6 +56,9 @@ spec:
     limit:            # high, so that it does not get in the way during development
       count: 100
       window: 1h
+    totalLimit:
+      count: 100
+      window: 1h
   job:
     image: ghcr.io/bookrunner/runbook-tools:dev
     clusterRoleName: rb-sample
@@ -99,6 +102,10 @@ spec:
     limit:            # high, so that it does not get in the way during development
       count: 100
       window: 1h
+    totalLimit:
+      count: 100
+      window: 1h
+    pauseAfterFailures: 0
   job:
     image: ghcr.io/bookrunner/runbook-tools:dev
     clusterRoleName: rb-sample
@@ -136,6 +143,9 @@ spec:
     scope:
       includedNamespaces: ["*"]
     limit:            # high, so that it does not get in the way during development
+      count: 100
+      window: 1h
+    totalLimit:
       count: 100
       window: 1h
   job:
@@ -180,6 +190,10 @@ spec:
     limit:            # high, so that it does not get in the way during development
       count: 100
       window: 1h
+    totalLimit:
+      count: 100
+      window: 1h
+    pauseAfterFailures: 0
   job:
     image: ghcr.io/bookrunner/runbook-tools:dev
     clusterRoleName: rb-sample
@@ -218,6 +232,9 @@ spec:
     scope:
       includedNamespaces: ["*"]
     limit:            # high, so that it does not get in the way during development
+      count: 100
+      window: 1h
+    totalLimit:
       count: 100
       window: 1h
   job:

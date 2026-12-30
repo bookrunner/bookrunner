@@ -69,6 +69,45 @@ func TestEvaluateReasons(t *testing.T) {
 			reason: ReasonSuspended,
 		},
 		{
+			name: "paused",
+			mutate: func(in *Input) {
+				in.Runbook.Status.Conditions = append(in.Runbook.Status.Conditions, metav1.Condition{
+					Type:   "Paused",
+					Status: metav1.ConditionTrue,
+					Reason: "ConsecutiveFailures",
+				})
+			},
+			phase:  PhaseRejected,
+			reason: ReasonRunbookPaused,
+		},
+		{
+			name: "resume request not processed",
+			mutate: func(in *Input) {
+				in.Runbook.Annotations = map[string]string{v1alpha1.AnnotationResumeRequest: "resume-1"}
+			},
+			phase:  PhasePending,
+			reason: ReasonWaitingForRunbook,
+		},
+		{
+			name: "total limit reached",
+			mutate: func(in *Input) {
+				started := in.Now.Add(-time.Minute)
+				in.Runbook.Spec.Policy.TotalLimit = v1alpha1.Limit{Count: 1, Window: "1h"}
+				in.RunbookExecutions = []ExecutionFact{{Name: "other", Runbook: in.Runbook.Name, StartedAt: &started, Phase: v1alpha1.PhaseSucceeded}}
+			},
+			phase:  PhaseRejected,
+			reason: ReasonTotalLimitReached,
+		},
+		{
+			name: "capacity full",
+			mutate: func(in *Input) {
+				in.Runbook.Spec.Policy.MaxConcurrent = 1
+				in.ActiveExecutions = []ExecutionFact{{Name: "other", Runbook: in.Runbook.Name, Phase: v1alpha1.PhaseRunning}}
+			},
+			phase:  PhasePending,
+			reason: ReasonWaitingForCapacity,
+		},
+		{
 			name: "requester not allowed",
 			mutate: func(in *Input) {
 				in.Execution.Spec.Trigger.RequestedBy = "someone-else"
@@ -191,6 +230,57 @@ func TestEvaluateReturnsTheFirstFailingRule(t *testing.T) {
 	got = Evaluate(in)
 	if got.Reason != ReasonWaitingForRunbook {
 		t.Fatalf("unprocessed generation must win over Ready=False, got %s/%s", got.Phase, got.Reason)
+	}
+
+	in = validInput()
+	in.LockFree = false
+	in.Runbook.Spec.Policy.MaxConcurrent = 1
+	in.ActiveExecutions = []ExecutionFact{{Name: "other", Runbook: in.Runbook.Name, Phase: v1alpha1.PhaseRunning}}
+	got = Evaluate(in)
+	if got.Reason != ReasonWaitingForCapacity {
+		t.Fatalf("capacity must win over a busy lock, got %s/%s", got.Phase, got.Reason)
+	}
+
+	in = validInput()
+	in.AlreadyActive = true
+	in.Runbook.Spec.Policy.Limit.Count = 1
+	started := in.Now.Add(-time.Minute)
+	in.PriorExecutions = []PriorExecution{{Name: "old", StartedAt: &started}}
+	got = Evaluate(in)
+	if !got.Allowed {
+		t.Fatalf("an active run must keep its place after the limit is lowered, got %s/%s", got.Phase, got.Reason)
+	}
+}
+
+func TestMustPause(t *testing.T) {
+	rb := validRunbook()
+	now := time.Date(2026, 12, 30, 8, 0, 0, 0, time.UTC)
+	failed := func(name string, at time.Time) ExecutionFact {
+		return ExecutionFact{Name: name, Runbook: rb.Name, Phase: v1alpha1.PhaseFailed, FinishedAt: &at}
+	}
+	ok := ExecutionFact{Name: "ok", Runbook: rb.Name, Phase: v1alpha1.PhaseSucceeded, FinishedAt: ptrTime(now.Add(-time.Minute))}
+	rejected := ExecutionFact{Name: "no", Runbook: rb.Name, Phase: v1alpha1.PhaseRejected, FinishedAt: ptrTime(now.Add(-30 * time.Second))}
+
+	pause, names := MustPause(rb, []ExecutionFact{
+		failed("c", now),
+		rejected,
+		failed("b", now.Add(-2*time.Minute)),
+		failed("a", now.Add(-3*time.Minute)),
+	})
+	if !pause || len(names) != 3 {
+		t.Fatalf("three failures with a rejection between them should pause, got %v %v", pause, names)
+	}
+
+	pause, _ = MustPause(rb, []ExecutionFact{failed("c", now), ok, failed("a", now.Add(-3*time.Minute))})
+	if pause {
+		t.Fatal("a success in between must prevent pausing")
+	}
+
+	zero := int32(0)
+	rb.Spec.Policy.PauseAfterFailures = &zero
+	pause, _ = MustPause(rb, []ExecutionFact{failed("a", now), failed("b", now), failed("c", now)})
+	if pause {
+		t.Fatal("pauseAfterFailures 0 must turn pausing off")
 	}
 }
 

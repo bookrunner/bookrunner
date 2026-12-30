@@ -8,6 +8,11 @@ import (
 const (
 	ModeDryRun = "DryRun"
 	ModeAuto   = "Auto"
+
+	// AnnotationResumeRequest asks the controller to resume a paused runbook.
+	AnnotationResumeRequest = "bookrunner.github.io/resume-request"
+	// ConditionPaused is True while the runbook is paused after failures.
+	ConditionPaused = "Paused"
 )
 
 // Runbook is a reusable, reviewed action.
@@ -174,6 +179,29 @@ type Policy struct {
 	// +kubebuilder:default={count: 3, window: "24h"}
 	Limit Limit `json:"limit,omitempty"`
 
+	// TotalLimit caps the number of runs of this runbook across all targets.
+	//
+	// +optional
+	// +kubebuilder:default={count: 20, window: "1h"}
+	TotalLimit Limit `json:"totalLimit,omitempty"`
+
+	// MaxConcurrent caps how many executions of this runbook may be active at once.
+	//
+	// +optional
+	// +kubebuilder:default=5
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=100
+	MaxConcurrent int32 `json:"maxConcurrent,omitempty"`
+
+	// PauseAfterFailures pauses the runbook after this many consecutive failures.
+	// 0 turns pausing off. It is a pointer so that a Go client can store 0.
+	//
+	// +optional
+	// +kubebuilder:default=3
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=20
+	PauseAfterFailures *int32 `json:"pauseAfterFailures,omitempty"`
+
 	// Mode is DryRun or Auto. DryRun relies on the script, see RB_DRY_RUN.
 	//
 	// +optional
@@ -305,6 +333,17 @@ type RunbookStatus struct {
 	//
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// FailuresCountedSince ignores finished executions at or before this time
+	// when deciding whether to pause the runbook.
+	//
+	// +optional
+	FailuresCountedSince *metav1.Time `json:"failuresCountedSince,omitempty"`
+
+	// LastResumeRequest is the last processed value of the resume-request annotation.
+	//
+	// +optional
+	LastResumeRequest string `json:"lastResumeRequest,omitempty"`
 }
 
 // Requester is a Kubernetes user name that may run a runbook.

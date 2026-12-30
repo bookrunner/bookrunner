@@ -7,21 +7,25 @@ import (
 
 	"github.com/bookrunner/bookrunner/api/v1alpha1"
 	"github.com/bookrunner/bookrunner/internal/rules"
+	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
-// RunbookReconciler sets the Ready condition on Runbooks.
+// RunbookReconciler sets the Ready and Paused conditions on Runbooks.
 type RunbookReconciler struct {
 	client.Client
 	APIReader client.Reader
 	Retention time.Duration
+	Recorder  record.EventRecorder
 }
 
 func (r *RunbookReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -34,15 +38,103 @@ func (r *RunbookReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
+	previousGeneration := rb.Status.ObservedGeneration
 	status, reason, message, err := r.evaluateReady(ctx, &rb)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	setReady(&rb, status, reason, message)
+	if err := r.reconcilePause(ctx, &rb, previousGeneration); err != nil {
+		return ctrl.Result{}, err
+	}
 	if err := r.Status().Update(ctx, &rb); err != nil {
 		return ctrl.Result{}, err
 	}
+	initStormCounters(rb.Name)
 	return ctrl.Result{}, nil
+}
+
+func (r *RunbookReconciler) reconcilePause(ctx context.Context, rb *v1alpha1.Runbook, previousGeneration int64) error {
+	now := metav1.Now()
+	wasPaused := pausedConditionTrue(rb)
+	resumed := false
+	resumeReason := ""
+	resumeMessage := ""
+
+	if rb.Status.FailuresCountedSince == nil {
+		rb.Status.FailuresCountedSince = &now
+	}
+	if previousGeneration != 0 && previousGeneration != rb.Generation {
+		rb.Status.FailuresCountedSince = &now
+		if wasPaused {
+			resumed = true
+			resumeReason = "SpecChanged"
+			resumeMessage = "the runbook spec changed"
+		}
+		wasPaused = false
+		setPaused(rb, metav1.ConditionFalse, "SpecChanged", "the runbook spec changed")
+	}
+
+	request := rb.Annotations[v1alpha1.AnnotationResumeRequest]
+	if request != "" && request != rb.Status.LastResumeRequest {
+		rb.Status.LastResumeRequest = request
+		rb.Status.FailuresCountedSince = &now
+		if wasPaused {
+			resumed = true
+			resumeReason = "Resumed"
+			resumeMessage = "the runbook was resumed by request"
+		}
+		wasPaused = false
+		setPaused(rb, metav1.ConditionFalse, "Resumed", "the runbook was resumed by request")
+	}
+
+	executions, err := r.runbookFacts(ctx, rb.Name)
+	if err != nil {
+		return err
+	}
+	if pause, names := rules.MustPause(rb, executions); pause {
+		message := fmt.Sprintf("paused after consecutive failures: %v", names)
+		setPaused(rb, metav1.ConditionTrue, "ConsecutiveFailures", message)
+		if !wasPaused {
+			r.event(rb, corev1.EventTypeWarning, "Paused", message)
+			writeRunbookAudit(rb, "paused", "ConsecutiveFailures", message)
+		}
+		setRunbookPausedMetric(rb.Name, true)
+		return nil
+	}
+	if !pausedConditionTrue(rb) {
+		reason := "NotPaused"
+		message := "the runbook is not paused"
+		if resumed {
+			reason = resumeReason
+			message = resumeMessage
+		} else if cond := meta.FindStatusCondition(rb.Status.Conditions, v1alpha1.ConditionPaused); cond != nil {
+			reason = cond.Reason
+			message = cond.Message
+		}
+		setPaused(rb, metav1.ConditionFalse, reason, message)
+	}
+	if resumed {
+		r.event(rb, corev1.EventTypeNormal, "Resumed", resumeMessage)
+		writeRunbookAudit(rb, "resumed", resumeReason, resumeMessage)
+	}
+	setRunbookPausedMetric(rb.Name, pausedConditionTrue(rb))
+	return nil
+}
+
+func (r *RunbookReconciler) runbookFacts(ctx context.Context, name string) ([]rules.ExecutionFact, error) {
+	var list v1alpha1.RunbookExecutionList
+	if err := r.reader().List(ctx, &list, client.InNamespace(NamespaceRunbooks)); err != nil {
+		return nil, err
+	}
+	var facts []rules.ExecutionFact
+	for i := range list.Items {
+		if list.Items[i].Spec.RunbookRef != name {
+			continue
+		}
+		facts = append(facts, executionFact(&list.Items[i]))
+	}
+	return facts, nil
 }
 
 func (r *RunbookReconciler) evaluateReady(ctx context.Context, rb *v1alpha1.Runbook) (metav1.ConditionStatus, string, string, error) {
@@ -65,22 +157,31 @@ func (r *RunbookReconciler) evaluateReady(ctx context.Context, rb *v1alpha1.Runb
 		return metav1.ConditionFalse, reasonClusterRoleNotAllowed, err.Error(), nil
 	}
 
-	windowText := rb.Spec.Policy.Limit.Window
-	if windowText == "" {
-		windowText = "24h"
-	}
-	window, err := time.ParseDuration(windowText)
-	if err != nil {
-		return metav1.ConditionFalse, reasonInvalidPattern, fmt.Sprintf("limit.window is invalid: %v", err), nil
-	}
 	retention := r.Retention
 	if retention == 0 {
 		retention = defaultRetention
 	}
-	if window > retention {
-		return metav1.ConditionFalse, reasonRetentionTooShort, fmt.Sprintf("limit window %s is longer than retention %s", window, retention), nil
+	if err := windowFitsRetention(rb.Spec.Policy.Limit.Window, "24h", "limit", retention); err != nil {
+		return metav1.ConditionFalse, reasonRetentionTooShort, err.Error(), nil
+	}
+	if err := windowFitsRetention(rb.Spec.Policy.TotalLimit.Window, "1h", "totalLimit", retention); err != nil {
+		return metav1.ConditionFalse, reasonRetentionTooShort, err.Error(), nil
 	}
 	return metav1.ConditionTrue, reasonReady, "the runbook can be used", nil
+}
+
+func windowFitsRetention(windowText, fallback, name string, retention time.Duration) error {
+	if windowText == "" {
+		windowText = fallback
+	}
+	window, err := time.ParseDuration(windowText)
+	if err != nil {
+		return fmt.Errorf("%s.window is invalid: %v", name, err)
+	}
+	if window > retention {
+		return fmt.Errorf("%s window %s is longer than retention %s", name, window, retention)
+	}
+	return nil
 }
 
 func (r *RunbookReconciler) reader() client.Reader {
@@ -90,10 +191,18 @@ func (r *RunbookReconciler) reader() client.Reader {
 	return r.Client
 }
 
+func (r *RunbookReconciler) event(rb *v1alpha1.Runbook, kind, reason, message string) {
+	if r.Recorder != nil {
+		r.Recorder.Event(rb, kind, reason, message)
+	}
+}
+
 func (r *RunbookReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.Recorder = mgr.GetEventRecorderFor("bookrunner-controller")
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.Runbook{}).
 		Watches(&rbacv1.ClusterRole{}, handler.EnqueueRequestsFromMapFunc(r.clusterRoleToRunbooks)).
+		Watches(&v1alpha1.RunbookExecution{}, handler.EnqueueRequestsFromMapFunc(r.executionToRunbook)).
 		Complete(r)
 }
 
@@ -109,4 +218,27 @@ func (r *RunbookReconciler) clusterRoleToRunbooks(ctx context.Context, obj clien
 		}
 	}
 	return reqs
+}
+
+func (r *RunbookReconciler) executionToRunbook(_ context.Context, obj client.Object) []reconcile.Request {
+	exec, ok := obj.(*v1alpha1.RunbookExecution)
+	if !ok || exec.Spec.RunbookRef == "" {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: exec.Namespace, Name: exec.Spec.RunbookRef}}}
+}
+
+func setPaused(rb *v1alpha1.Runbook, status metav1.ConditionStatus, reason, message string) {
+	meta.SetStatusCondition(&rb.Status.Conditions, metav1.Condition{
+		Type:               v1alpha1.ConditionPaused,
+		Status:             status,
+		Reason:             reason,
+		Message:            message,
+		ObservedGeneration: rb.Generation,
+	})
+}
+
+func pausedConditionTrue(rb *v1alpha1.Runbook) bool {
+	cond := meta.FindStatusCondition(rb.Status.Conditions, v1alpha1.ConditionPaused)
+	return cond != nil && cond.Status == metav1.ConditionTrue
 }

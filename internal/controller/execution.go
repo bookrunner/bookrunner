@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand"
+	"sync"
 	"time"
 
 	"github.com/bookrunner/bookrunner/api/v1alpha1"
@@ -14,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -24,11 +27,13 @@ import (
 // ExecutionReconciler moves a RunbookExecution through its lifecycle.
 type ExecutionReconciler struct {
 	client.Client
-	APIReader           client.Reader
-	Now                 func() time.Time
-	ProtectedNamespaces []string
-	JobResources        corev1.ResourceRequirements
-	AccessTimeout       time.Duration
+	APIReader               client.Reader
+	Now                     func() time.Time
+	ProtectedNamespaces     []string
+	JobResources            corev1.ResourceRequirements
+	AccessTimeout           time.Duration
+	MaxConcurrentExecutions int32
+	admitMu                 sync.Mutex
 }
 
 type pendingResult struct {
@@ -56,6 +61,9 @@ func (r *ExecutionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if exec.Status.JobName != "" {
 		return r.observeJob(ctx, &exec)
 	}
+	if exec.Status.Reason == reasonPreparingAccess {
+		return r.continuePreparing(ctx, &exec)
+	}
 	return r.start(ctx, &exec)
 }
 
@@ -66,6 +74,9 @@ func (r *ExecutionReconciler) start(ctx context.Context, exec *v1alpha1.RunbookE
 	}
 	pre := rules.EvaluatePreLock(in)
 	if !pre.Allowed {
+		if err := r.releaseInactive(ctx, exec); err != nil {
+			return ctrl.Result{}, err
+		}
 		return r.writeEvaluation(ctx, exec, pre)
 	}
 
@@ -84,7 +95,7 @@ func (r *ExecutionReconciler) start(ctx context.Context, exec *v1alpha1.RunbookE
 		return ctrl.Result{}, err
 	}
 	if !held {
-		if err := r.releaseOtherLocks(ctx, exec, pre.ResolvedTarget); err != nil {
+		if err := r.releaseInactive(ctx, exec); err != nil {
 			return ctrl.Result{}, err
 		}
 		return r.writeEvaluation(ctx, exec, rules.Result{
@@ -97,19 +108,27 @@ func (r *ExecutionReconciler) start(ctx context.Context, exec *v1alpha1.RunbookE
 		return ctrl.Result{}, err
 	}
 
+	admitted := false
+	r.admitMu.Lock()
+	defer func() {
+		if !admitted {
+			r.admitMu.Unlock()
+		}
+	}()
+
 	in, rb, err := r.facts(ctx, exec, true)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	result := rules.Evaluate(in)
 	if !result.Allowed {
-		if err := r.releaseAfterAbort(ctx, exec, result.ResolvedTarget, pre.ResolvedTarget); err != nil {
+		if err := r.releaseInactive(ctx, exec); err != nil {
 			return ctrl.Result{}, err
 		}
 		return r.writeEvaluation(ctx, exec, result)
 	}
 	if result.ResolvedTarget != pre.ResolvedTarget {
-		if err := r.releaseAfterAbort(ctx, exec, result.ResolvedTarget, pre.ResolvedTarget); err != nil {
+		if err := r.releaseInactive(ctx, exec); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{RequeueAfter: time.Second}, nil
@@ -124,7 +143,7 @@ func (r *ExecutionReconciler) start(ctx context.Context, exec *v1alpha1.RunbookE
 			if apierrors.IsNotFound(err) {
 				message = fmt.Sprintf("ClusterRole %s was not found", rb.Spec.Job.ClusterRoleName)
 			}
-			_ = r.releaseAfterAbort(ctx, exec, result.ResolvedTarget, pre.ResolvedTarget)
+			_ = r.releaseInactive(ctx, exec)
 			return r.failStart(ctx, exec, rules.ReasonRunbookNotReady, message)
 		}
 	}
@@ -132,6 +151,8 @@ func (r *ExecutionReconciler) start(ctx context.Context, exec *v1alpha1.RunbookE
 	if err := r.setPending(ctx, exec, reasonPreparingAccess, "creating temporary access and the script ConfigMap"); err != nil {
 		return ctrl.Result{}, err
 	}
+	admitted = true
+	r.admitMu.Unlock()
 	if err := r.markAccessStarted(ctx, exec); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -187,6 +208,127 @@ func (r *ExecutionReconciler) start(ctx context.Context, exec *v1alpha1.RunbookE
 	}
 
 	return r.createResolvedJob(ctx, exec, rb, result.ResolvedParams)
+}
+
+func (r *ExecutionReconciler) continuePreparing(ctx context.Context, exec *v1alpha1.RunbookExecution) (ctrl.Result, error) {
+	in, rb, err := r.facts(ctx, exec, false)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if result := rules.EvaluateEarly(in); !result.Allowed {
+		if err := r.releaseInactive(ctx, exec); err != nil {
+			return ctrl.Result{}, err
+		}
+		return r.writeEvaluation(ctx, exec, result)
+	}
+	if result := rules.EvaluateProcessed(in); !result.Allowed {
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
+	if rb == nil {
+		if err := r.releaseInactive(ctx, exec); err != nil {
+			return ctrl.Result{}, err
+		}
+		return r.writeEvaluation(ctx, exec, rules.Result{Phase: v1alpha1.PhaseRejected, Reason: rules.ReasonRunbookNotFound, Message: "runbook was not found"})
+	}
+
+	params, paramErr := rules.ResolveParams(rb, exec.Spec.Params)
+	var target v1alpha1.Target
+	var targetErr error
+	if paramErr == nil {
+		target, targetErr = rules.ResolveTarget(rb.Spec.Target, params)
+	}
+	if paramErr != nil || targetErr != nil {
+		if err := r.releaseInactive(ctx, exec); err != nil {
+			return ctrl.Result{}, err
+		}
+		message := "parameters or target are invalid"
+		if paramErr != nil {
+			message = paramErr.Error()
+		} else if targetErr != nil {
+			message = targetErr.Error()
+		}
+		return r.writeEvaluation(ctx, exec, rules.Result{Phase: v1alpha1.PhaseRejected, Reason: rules.ReasonInvalidParams, Message: message})
+	}
+
+	state, err := r.inspectLock(ctx, exec, target)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !state.heldHere {
+		if err := r.releaseInactive(ctx, exec); err != nil {
+			return ctrl.Result{}, err
+		}
+		exec.Status.Phase = v1alpha1.PhasePending
+		exec.Status.Reason = ""
+		if err := r.writeStatus(ctx, exec); err != nil {
+			return ctrl.Result{}, err
+		}
+		return r.start(ctx, exec)
+	}
+
+	in, rb, err = r.facts(ctx, exec, true)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if result := rules.EvaluateAdmission(in); !result.Allowed {
+		if err := r.releaseInactive(ctx, exec); err != nil {
+			return ctrl.Result{}, err
+		}
+		return r.writeEvaluation(ctx, exec, result)
+	}
+
+	if err := r.markAccessStarted(ctx, exec); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.reader().Get(ctx, types.NamespacedName{Namespace: exec.Namespace, Name: exec.Name}, exec); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.ensureAccess(ctx, exec, rb, target); err != nil {
+		return r.retryOrFailAccess(ctx, exec, target)
+	}
+	if err := r.ensureConfigMap(ctx, exec, rb); err != nil {
+		return r.retryOrFailAccess(ctx, exec, target)
+	}
+	ready, err := r.accessReady(ctx, exec, rb.Spec.Job.ClusterRoleName, target.Namespace)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !ready {
+		return r.retryOrFailAccess(ctx, exec, target)
+	}
+
+	now := metav1.NewTime(r.now())
+	if exec.Annotations == nil {
+		exec.Annotations = map[string]string{}
+	}
+	exec.Annotations[annotationJobNamed] = now.UTC().Format(time.RFC3339Nano)
+	if err := r.Update(ctx, exec); err != nil {
+		return ctrl.Result{}, err
+	}
+	resolvedParams := map[string]v1alpha1.ParamValue{}
+	for name, value := range params {
+		resolvedParams[name] = v1alpha1.ParamValue(value)
+	}
+	exec.Status.Resolved = &v1alpha1.Resolved{
+		RunbookGeneration: rb.Generation,
+		Mode:              runbookMode(rb),
+		Target:            target,
+		Image:             rb.Spec.Job.Image,
+		ClusterRoleName:   rb.Spec.Job.ClusterRoleName,
+		Timeout:           jobTimeout(rb),
+		ScriptHash:        scriptHash(rb.Spec.Job.Script),
+	}
+	if len(resolvedParams) > 0 {
+		exec.Status.Resolved.Params = resolvedParams
+	}
+	exec.Status.JobName = objectName(string(exec.UID))
+	exec.Status.Phase = v1alpha1.PhasePending
+	exec.Status.Reason = reasonStarting
+	exec.Status.Message = "creating the Job"
+	if err := r.writeStatus(ctx, exec); err != nil {
+		return ctrl.Result{}, err
+	}
+	return r.createResolvedJob(ctx, exec, rb, params)
 }
 
 func (r *ExecutionReconciler) createResolvedJob(ctx context.Context, exec *v1alpha1.RunbookExecution, rb *v1alpha1.Runbook, params map[string]string) (ctrl.Result, error) {
@@ -473,11 +615,11 @@ func (r *ExecutionReconciler) facts(ctx context.Context, exec *v1alpha1.RunbookE
 
 	params, paramErr := rules.ResolveParams(&rb, exec.Spec.Params)
 	if paramErr != nil {
-		return in, &rb, nil
+		return r.factsWithoutTarget(ctx, exec, &rb, in)
 	}
 	target, targetErr := rules.ResolveTarget(rb.Spec.Target, params)
 	if targetErr != nil {
-		return in, &rb, nil
+		return r.factsWithoutTarget(ctx, exec, &rb, in)
 	}
 
 	var ns corev1.Namespace
@@ -492,11 +634,11 @@ func (r *ExecutionReconciler) facts(ctx context.Context, exec *v1alpha1.RunbookE
 	}
 	in.NamespaceProtected = rules.NamespaceProtected(target.Namespace, r.protected())
 
-	prior, err := r.priorExecutions(ctx, exec, rb.Name, target)
-	if err != nil {
+	if err := r.fillExecutionFacts(ctx, exec, rb.Name, target, &in); err != nil {
 		return in, &rb, err
 	}
-	in.PriorExecutions = prior
+	in.AlreadyActive = executionActive(exec)
+	in.MaxConcurrentExecutions = r.maxConcurrentExecutions()
 
 	if withLock {
 		state, err := r.inspectLock(ctx, exec, target)
@@ -509,24 +651,59 @@ func (r *ExecutionReconciler) facts(ctx context.Context, exec *v1alpha1.RunbookE
 	return in, &rb, nil
 }
 
-func (r *ExecutionReconciler) priorExecutions(ctx context.Context, current *v1alpha1.RunbookExecution, runbook string, target v1alpha1.Target) ([]rules.PriorExecution, error) {
+func (r *ExecutionReconciler) factsWithoutTarget(ctx context.Context, exec *v1alpha1.RunbookExecution, rb *v1alpha1.Runbook, in rules.Input) (rules.Input, *v1alpha1.Runbook, error) {
+	if err := r.fillExecutionFacts(ctx, exec, rb.Name, v1alpha1.Target{}, &in); err != nil {
+		return in, rb, err
+	}
+	in.AlreadyActive = executionActive(exec)
+	in.MaxConcurrentExecutions = r.maxConcurrentExecutions()
+	return in, rb, nil
+}
+
+func (r *ExecutionReconciler) fillExecutionFacts(ctx context.Context, current *v1alpha1.RunbookExecution, runbook string, target v1alpha1.Target, in *rules.Input) error {
 	var list v1alpha1.RunbookExecutionList
 	if err := r.reader().List(ctx, &list, client.InNamespace(NamespaceRunbooks)); err != nil {
-		return nil, err
+		return err
 	}
-	var prior []rules.PriorExecution
 	for i := range list.Items {
 		item := &list.Items[i]
+		fact := executionFact(item)
+		in.ActiveExecutions = append(in.ActiveExecutions, fact)
+		if item.Spec.RunbookRef == runbook {
+			in.RunbookExecutions = append(in.RunbookExecutions, fact)
+		}
 		if item.Spec.RunbookRef != runbook || item.Name == current.Name || item.Status.StartedAt == nil || item.Status.Resolved == nil {
 			continue
 		}
-		if item.Status.Resolved.Target != target {
+		if target.Namespace == "" || item.Status.Resolved.Target != target {
 			continue
 		}
 		started := item.Status.StartedAt.Time
-		prior = append(prior, rules.PriorExecution{Name: item.Name, StartedAt: &started})
+		in.PriorExecutions = append(in.PriorExecutions, rules.PriorExecution{Name: item.Name, StartedAt: &started})
 	}
-	return prior, nil
+	return nil
+}
+
+func executionFact(item *v1alpha1.RunbookExecution) rules.ExecutionFact {
+	fact := rules.ExecutionFact{
+		Name:    item.Name,
+		Runbook: item.Spec.RunbookRef,
+		Phase:   item.Status.Phase,
+		Reason:  item.Status.Reason,
+	}
+	if item.Status.StartedAt != nil {
+		started := item.Status.StartedAt.Time
+		fact.StartedAt = &started
+	}
+	if item.Status.FinishedAt != nil {
+		finished := item.Status.FinishedAt.Time
+		fact.FinishedAt = &finished
+	}
+	return fact
+}
+
+func executionActive(exec *v1alpha1.RunbookExecution) bool {
+	return rules.IsActive(executionFact(exec))
 }
 
 func (r *ExecutionReconciler) findPod(ctx context.Context, exec *v1alpha1.RunbookExecution) (*corev1.Pod, error) {
@@ -566,6 +743,9 @@ func (r *ExecutionReconciler) ensureConfigMap(ctx context.Context, exec *v1alpha
 
 func (r *ExecutionReconciler) writeEvaluation(ctx context.Context, exec *v1alpha1.RunbookExecution, result rules.Result) (ctrl.Result, error) {
 	if exec.Status.Phase == result.Phase && exec.Status.Reason == result.Reason && result.Phase == v1alpha1.PhasePending {
+		if result.Reason == rules.ReasonWaitingForCapacity {
+			return ctrl.Result{RequeueAfter: capacityWait()}, nil
+		}
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 	exec.Status.Phase = result.Phase
@@ -580,9 +760,16 @@ func (r *ExecutionReconciler) writeEvaluation(ctx context.Context, exec *v1alpha
 		return ctrl.Result{}, err
 	}
 	if result.Phase == v1alpha1.PhasePending {
+		if result.Reason == rules.ReasonWaitingForCapacity {
+			return ctrl.Result{RequeueAfter: capacityWait()}, nil
+		}
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 	return r.finishCleanup(ctx, exec)
+}
+
+func capacityWait() time.Duration {
+	return 20*time.Second + time.Duration(rand.Intn(11))*time.Second
 }
 
 func (r *ExecutionReconciler) setPending(ctx context.Context, exec *v1alpha1.RunbookExecution, reason, message string) error {
@@ -611,19 +798,43 @@ func (r *ExecutionReconciler) failStart(ctx context.Context, exec *v1alpha1.Runb
 }
 
 func (r *ExecutionReconciler) releaseAfterAbort(ctx context.Context, exec *v1alpha1.RunbookExecution, targets ...v1alpha1.Target) error {
+	return r.releaseInactive(ctx, exec)
+}
+
+func (r *ExecutionReconciler) releaseInactive(ctx context.Context, exec *v1alpha1.RunbookExecution) error {
 	if err := r.cleanupAccess(ctx, exec, ""); err != nil {
 		return err
 	}
-	for _, target := range targets {
-		if target.Namespace != "" {
-			if err := r.cleanupAccess(ctx, exec, target.Namespace); err != nil {
-				return err
-			}
-			if err := r.releaseLock(ctx, exec, target); err != nil {
-				return err
-			}
+	if exec.Status.Resolved != nil {
+		if err := r.cleanupAccess(ctx, exec, exec.Status.Resolved.Target.Namespace); err != nil {
+			return err
 		}
 	}
+	cm := &corev1.ConfigMap{}
+	err := r.reader().Get(ctx, types.NamespacedName{Namespace: NamespaceRunbooks, Name: objectName(string(exec.UID))}, cm)
+	if err == nil {
+		if err := r.Delete(ctx, cm); err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+	} else if !apierrors.IsNotFound(err) {
+		return err
+	}
+	if err := r.releaseHeldLocks(ctx, exec); err != nil {
+		return err
+	}
+	var current v1alpha1.RunbookExecution
+	if err := r.reader().Get(ctx, types.NamespacedName{Namespace: exec.Namespace, Name: exec.Name}, &current); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if current.Annotations[annotationAccessStarted] == "" {
+		return nil
+	}
+	delete(current.Annotations, annotationAccessStarted)
+	if err := r.Update(ctx, &current); err != nil {
+		return err
+	}
+	exec.Annotations = current.Annotations
+	exec.ResourceVersion = current.ResourceVersion
 	return nil
 }
 
@@ -659,6 +870,7 @@ func (r *ExecutionReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return err
 	}
 	return ctrl.NewControllerManagedBy(mgr).
+		WithOptions(controller.Options{MaxConcurrentReconciles: 4}).
 		For(&v1alpha1.RunbookExecution{}).
 		Owns(&batchv1.Job{}).
 		Owns(&corev1.ConfigMap{}).
@@ -718,6 +930,13 @@ func (r *ExecutionReconciler) protected() []string {
 		return r.ProtectedNamespaces
 	}
 	return defaultProtectedNamespaces
+}
+
+func (r *ExecutionReconciler) maxConcurrentExecutions() int32 {
+	if r.MaxConcurrentExecutions > 0 {
+		return r.MaxConcurrentExecutions
+	}
+	return 10
 }
 
 func (r *ExecutionReconciler) jobResources() corev1.ResourceRequirements {
