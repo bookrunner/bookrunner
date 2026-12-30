@@ -1,6 +1,6 @@
 # F1: Blast-radius limits
 
-**Status:** proposal, revised after two reviews on 30 December 2026 · **Size:** M · **Needs:** none
+**Status:** implemented · **Size:** M · **Needs:** none
 
 This file is complete on its own. It needs nothing from F2 to F7. The full order with all features is in [README.md](README.md), for information only.
 

@@ -1,6 +1,6 @@
 # F2: Did it work?
 
-**Status:** proposal, revised after review on 30 December 2026 · **Size:** M · **Needs:** F1, which is implemented
+**Status:** implemented · **Size:** M · **Needs:** F1, which is implemented
 
 This file is complete on its own. Rules that it does not mention stay as they are in `contracts.md`.
 
