@@ -88,3 +88,49 @@ metadata:
 spec:
   policyName: bookrunner-guarded-controller
   validationActions: ["Deny"]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: bookrunner-guarded-trigger
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["bookrunner.github.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["UPDATE"]
+        resources: ["runbookexecutions"]
+  matchConditions:
+    - name: trigger-user
+      expression: "request.userInfo.username == 'system:serviceaccount:{{ .Values.namespaces.system }}:bookrunner-trigger'"
+  variables:
+    - name: key
+      expression: "'bookrunner.github.io/alert-resolved-at'"
+    - name: before
+      expression: "has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}"
+    - name: after
+      expression: "has(object.metadata.annotations) ? object.metadata.annotations : {}"
+  validations:
+    - expression: "object.spec == oldObject.spec"
+      message: the trigger service may not change the spec
+    - expression: "(has(object.metadata.labels) ? object.metadata.labels : {}) == (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {})"
+      message: the trigger service may not change labels
+    - expression: "(has(object.metadata.finalizers) ? object.metadata.finalizers : []) == (has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : [])"
+      message: the trigger service may not change finalizers
+    - expression: "(has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []) == (has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : [])"
+      message: the trigger service may not change owner references
+    - expression: "variables.before.all(k, k in variables.after && variables.after[k] == variables.before[k])"
+      message: the trigger service may not change or remove existing annotations
+    - expression: "variables.after.all(k, k == variables.key || k in variables.before)"
+      message: the trigger service may add only the alert-resolved-at annotation
+    - expression: "variables.key in variables.after && variables.after[variables.key].matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?Z$')"
+      message: alert-resolved-at must be a UTC time
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: bookrunner-guarded-trigger
+spec:
+  policyName: bookrunner-guarded-trigger
+  validationActions: ["Deny"]

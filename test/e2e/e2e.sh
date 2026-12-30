@@ -250,15 +250,38 @@ curl -fsS -X POST "http://127.0.0.1:18080/webhook/alertmanager" \
   -H "Authorization: Bearer e2e-token" \
   -H "Content-Type: application/json" \
   -d "{\"alerts\":[{\"status\":\"firing\",\"fingerprint\":\"e2e-fp\",\"startsAt\":\"$now\",\"labels\":{\"alertname\":\"BookrunnerTest\",\"namespace\":\"default\"}}]}"
+
+alert_exec=""
+for _ in $(seq 1 60); do
+  alert_exec="$(kubectl -n runbooks get rbx -o json | python3 -c 'import json,sys; items=json.load(sys.stdin)["items"];
+print(next((i["metadata"]["name"] for i in items if i["spec"]["runbookRef"]=="sample-success" and i["spec"]["trigger"].get("source")=="alertmanager" and i.get("status",{}).get("phase")=="Succeeded"), ""))')"
+  if [[ -n "$alert_exec" ]]; then
+    break
+  fi
+  sleep 2
+done
+if [[ -z "$alert_exec" ]]; then
+  kill "$pf" >/dev/null 2>&1 || true
+  echo "alert did not produce one Succeeded execution" >&2
+  exit 1
+fi
+
+ends="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+curl -fsS -X POST "http://127.0.0.1:18080/webhook/alertmanager" \
+  -H "Authorization: Bearer e2e-token" \
+  -H "Content-Type: application/json" \
+  -d "{\"alerts\":[{\"status\":\"resolved\",\"fingerprint\":\"e2e-fp\",\"startsAt\":\"$now\",\"endsAt\":\"$ends\",\"labels\":{\"alertname\":\"BookrunnerTest\",\"namespace\":\"default\"}}]}"
 kill "$pf" >/dev/null 2>&1 || true
 
-for _ in $(seq 1 60); do
-  count="$(kubectl -n runbooks get rbx -o json | python3 -c 'import json,sys; items=json.load(sys.stdin)["items"]; print(sum(1 for i in items if i["spec"]["runbookRef"]=="sample-success" and i["spec"]["trigger"].get("source")=="alertmanager" and i.get("status",{}).get("phase")=="Succeeded"))')"
-  if [[ "$count" == "1" ]]; then
+for _ in $(seq 1 30); do
+  resolved="$(kubectl -n runbooks get rbx "$alert_exec" -o jsonpath='{.metadata.annotations.bookrunner\.github\.io/alert-resolved-at}')"
+  outcome="$(kubectl -n runbooks get rbx "$alert_exec" -o jsonpath='{.status.outcome.result}')"
+  if [[ -n "$resolved" && ( "$outcome" == "Resolved" || "$outcome" == "AlreadyResolved" ) ]]; then
     echo "e2e passed"
     exit 0
   fi
   sleep 2
 done
-echo "alert did not produce one Succeeded execution" >&2
+kubectl -n runbooks get rbx "$alert_exec" -o yaml
+echo "resolved alert did not annotate the run or record an outcome" >&2
 exit 1

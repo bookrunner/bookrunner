@@ -61,6 +61,7 @@ type alert struct {
 	Labels      map[string]string `json:"labels"`
 	Fingerprint string            `json:"fingerprint"`
 	StartsAt    time.Time         `json:"startsAt"`
+	EndsAt      time.Time         `json:"endsAt"`
 }
 
 func (s *Server) LoadInitial() error {
@@ -185,8 +186,7 @@ func (s *Server) handleAlertRequest(w http.ResponseWriter, r *http.Request, expl
 func (s *Server) applyAlert(ctx context.Context, item alert, result AlertExplanation) error {
 	switch result.Result {
 	case resultResolved:
-		countAlert("", resultResolved)
-		return nil
+		return s.applyResolved(ctx, item)
 	case resultInternal:
 		countAlert("", resultInternal)
 		return nil
@@ -219,14 +219,18 @@ func (s *Server) applyAlert(ctx context.Context, item alert, result AlertExplana
 			Name:      result.ExecutionName,
 			Namespace: s.namespace(),
 		},
-		Spec: v1alpha1.RunbookExecutionSpec{
-			RunbookRef: result.Runbook,
-			Params:     params,
-			Trigger: v1alpha1.Trigger{
-				Source:        "alertmanager",
-				RequestedBy:   s.requestedBy(),
-				CorrelationID: item.Fingerprint,
-			},
+	}
+	if validLabelValue(item.Fingerprint) && !item.StartsAt.IsZero() {
+		exec.Labels = map[string]string{v1alpha1.LabelAlertFingerprint: item.Fingerprint}
+		exec.Annotations = map[string]string{v1alpha1.AnnotationAlertStartsAt: formatAlertTime(item.StartsAt)}
+	}
+	exec.Spec = v1alpha1.RunbookExecutionSpec{
+		RunbookRef: result.Runbook,
+		Params:     params,
+		Trigger: v1alpha1.Trigger{
+			Source:        "alertmanager",
+			RequestedBy:   s.requestedBy(),
+			CorrelationID: item.Fingerprint,
 		},
 	}
 	err := s.Client.Create(ctx, exec)

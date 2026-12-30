@@ -333,6 +333,17 @@ spec:
                     required:
                     - includedNamespaces
                     type: object
+                  resolveWithin:
+                    default: 15m
+                    description: |-
+                      ResolveWithin is how long after a run ends the alert may still clear
+                      for the outcome to be Resolved.
+                    maxLength: 32
+                    pattern: ^([0-9]+(s|m|h))+$
+                    type: string
+                    x-kubernetes-validations:
+                    - message: must be greater than zero
+                      rule: duration(self) > duration('0s')
                   startWithin:
                     default: 30m
                     description: |-
@@ -517,6 +528,9 @@ spec:
     - jsonPath: .status.resolved.mode
       name: Mode
       type: string
+    - jsonPath: .status.outcome.result
+      name: Outcome
+      type: string
     - jsonPath: .spec.trigger.source
       name: Source
       type: string
@@ -618,6 +632,30 @@ spec:
                 description: Message is an explanation for people.
                 maxLength: 4096
                 type: string
+              outcome:
+                description: |-
+                  Outcome records whether the alert cleared after an alert-triggered run.
+                  It is written once and never changed.
+                properties:
+                  alertResolvedAt:
+                    description: AlertResolvedAt is the alert end time, cut to whole seconds.
+                    format: date-time
+                    type: string
+                  decidedAt:
+                    description: DecidedAt is when the controller wrote the outcome.
+                    format: date-time
+                    type: string
+                  result:
+                    description: Result is Resolved, NotResolved or AlreadyResolved.
+                    enum:
+                    - Resolved
+                    - NotResolved
+                    - AlreadyResolved
+                    type: string
+                required:
+                - decidedAt
+                - result
+                type: object
               phase:
                 description: Phase is empty until the executor has seen the execution.
                 enum:
@@ -662,6 +700,9 @@ spec:
                       Params are the values passed to the script, including defaults. Left out if
                       the runbook has no parameters.
                     type: object
+                  resolveWithin:
+                    description: ResolveWithin is copied from the Runbook when the run starts.
+                    type: string
                   runbookGeneration:
                     description: RunbookGeneration is the generation of the Runbook that was used.
                     format: int64

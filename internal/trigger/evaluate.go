@@ -31,14 +31,19 @@ type AlertExplanation struct {
 
 func (s *Server) evaluateAlert(ctx context.Context, item alert) (AlertExplanation, error) {
 	out := AlertExplanation{Fingerprint: item.Fingerprint}
-	if item.Status == "resolved" {
-		out.Result = resultResolved
-		out.Message = "resolved alerts are ignored"
-		return out, nil
-	}
 	if item.Labels["bookrunner_internal"] == "true" {
 		out.Result = resultInternal
 		out.Message = "alerts from Bookrunner itself are ignored"
+		return out, nil
+	}
+	if item.Status == "resolved" {
+		if item.Fingerprint == "" || item.EndsAt.IsZero() || !validLabelValue(item.Fingerprint) {
+			out.Result = resultMissingValue
+			out.Message = "resolved alert missing fingerprint or endsAt"
+			return out, nil
+		}
+		out.Result = resultResolved
+		out.Message = "resolved alerts update matching executions"
 		return out, nil
 	}
 	if item.Fingerprint == "" || item.StartsAt.IsZero() {

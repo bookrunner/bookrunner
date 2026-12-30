@@ -20,6 +20,7 @@ spec:
     continue: true
     groupBy: ["..."]
     groupWait: {{ .Values.alertmanagerConfig.groupWait }}
+    groupInterval: {{ .Values.alertmanagerConfig.groupInterval }}
     repeatInterval: {{ .Values.alertmanagerConfig.repeatInterval }}
   receivers:
     - name: bookrunner

@@ -56,7 +56,11 @@ func (r *ExecutionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return r.cleanupDeleted(ctx, &exec)
 	}
 	if isFinalPhase(exec.Status.Phase) {
-		return r.finishCleanup(ctx, &exec)
+		result, err := r.finishCleanup(ctx, &exec)
+		if err != nil || result.RequeueAfter > 0 || result.Requeue {
+			return result, err
+		}
+		return r.decideOutcome(ctx, &exec)
 	}
 	if exec.Status.JobName != "" {
 		return r.observeJob(ctx, &exec)
@@ -159,6 +163,9 @@ func (r *ExecutionReconciler) start(ctx context.Context, exec *v1alpha1.RunbookE
 	if err := r.reader().Get(ctx, types.NamespacedName{Namespace: exec.Namespace, Name: exec.Name}, exec); err != nil {
 		return ctrl.Result{}, err
 	}
+	if rules.AlertAlreadyCleared(exec) {
+		return ctrl.Result{Requeue: true}, nil
+	}
 	if err := r.ensureAccess(ctx, exec, rb, result.ResolvedTarget); err != nil {
 		return r.retryOrFailAccess(ctx, exec, result.ResolvedTarget, pre.ResolvedTarget)
 	}
@@ -180,7 +187,7 @@ func (r *ExecutionReconciler) start(ctx context.Context, exec *v1alpha1.RunbookE
 	}
 	exec.Annotations[annotationJobNamed] = now.UTC().Format(time.RFC3339Nano)
 	if err := r.Update(ctx, exec); err != nil {
-		return ctrl.Result{}, err
+		return r.recheckAfterConflict(err)
 	}
 
 	resolvedParams := map[string]v1alpha1.ParamValue{}
@@ -195,6 +202,7 @@ func (r *ExecutionReconciler) start(ctx context.Context, exec *v1alpha1.RunbookE
 		ClusterRoleName:   rb.Spec.Job.ClusterRoleName,
 		Timeout:           jobTimeout(rb),
 		ScriptHash:        scriptHash(rb.Spec.Job.Script),
+		ResolveWithin:     resolveWithinText(rb),
 	}
 	if len(resolvedParams) > 0 {
 		exec.Status.Resolved.Params = resolvedParams
@@ -204,7 +212,7 @@ func (r *ExecutionReconciler) start(ctx context.Context, exec *v1alpha1.RunbookE
 	exec.Status.Reason = reasonStarting
 	exec.Status.Message = "creating the Job"
 	if err := r.writeStatus(ctx, exec); err != nil {
-		return ctrl.Result{}, err
+		return r.recheckAfterConflict(err)
 	}
 
 	return r.createResolvedJob(ctx, exec, rb, result.ResolvedParams)
@@ -283,6 +291,9 @@ func (r *ExecutionReconciler) continuePreparing(ctx context.Context, exec *v1alp
 	if err := r.reader().Get(ctx, types.NamespacedName{Namespace: exec.Namespace, Name: exec.Name}, exec); err != nil {
 		return ctrl.Result{}, err
 	}
+	if rules.AlertAlreadyCleared(exec) {
+		return ctrl.Result{Requeue: true}, nil
+	}
 	if err := r.ensureAccess(ctx, exec, rb, target); err != nil {
 		return r.retryOrFailAccess(ctx, exec, target)
 	}
@@ -303,7 +314,7 @@ func (r *ExecutionReconciler) continuePreparing(ctx context.Context, exec *v1alp
 	}
 	exec.Annotations[annotationJobNamed] = now.UTC().Format(time.RFC3339Nano)
 	if err := r.Update(ctx, exec); err != nil {
-		return ctrl.Result{}, err
+		return r.recheckAfterConflict(err)
 	}
 	resolvedParams := map[string]v1alpha1.ParamValue{}
 	for name, value := range params {
@@ -317,6 +328,7 @@ func (r *ExecutionReconciler) continuePreparing(ctx context.Context, exec *v1alp
 		ClusterRoleName:   rb.Spec.Job.ClusterRoleName,
 		Timeout:           jobTimeout(rb),
 		ScriptHash:        scriptHash(rb.Spec.Job.Script),
+		ResolveWithin:     resolveWithinText(rb),
 	}
 	if len(resolvedParams) > 0 {
 		exec.Status.Resolved.Params = resolvedParams
@@ -326,7 +338,7 @@ func (r *ExecutionReconciler) continuePreparing(ctx context.Context, exec *v1alp
 	exec.Status.Reason = reasonStarting
 	exec.Status.Message = "creating the Job"
 	if err := r.writeStatus(ctx, exec); err != nil {
-		return ctrl.Result{}, err
+		return r.recheckAfterConflict(err)
 	}
 	return r.createResolvedJob(ctx, exec, rb, params)
 }

@@ -23,6 +23,7 @@ const (
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.reason`
 // +kubebuilder:printcolumn:name="Mode",type=string,JSONPath=`.status.resolved.mode`
+// +kubebuilder:printcolumn:name="Outcome",type=string,JSONPath=`.status.outcome.result`
 // +kubebuilder:printcolumn:name="Source",type=string,JSONPath=`.spec.trigger.source`
 // +kubebuilder:printcolumn:name="Requested By",type=string,JSONPath=`.spec.trigger.requestedBy`,priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
@@ -153,6 +154,28 @@ type RunbookExecutionStatus struct {
 	//
 	// +optional
 	Resolved *Resolved `json:"resolved,omitempty"`
+
+	// Outcome records whether the alert cleared after an alert-triggered run.
+	// It is written once and never changed.
+	//
+	// +optional
+	Outcome *Outcome `json:"outcome,omitempty"`
+}
+
+// Outcome is whether the alert cleared in time after a run.
+type Outcome struct {
+	// Result is Resolved, NotResolved or AlreadyResolved.
+	//
+	// +kubebuilder:validation:Enum=Resolved;NotResolved;AlreadyResolved
+	Result string `json:"result"`
+
+	// AlertResolvedAt is the alert end time, cut to whole seconds.
+	//
+	// +optional
+	AlertResolvedAt *metav1.Time `json:"alertResolvedAt,omitempty"`
+
+	// DecidedAt is when the controller wrote the outcome.
+	DecidedAt metav1.Time `json:"decidedAt"`
 }
 
 // Resolved records what was used for this execution.
@@ -193,4 +216,9 @@ type Resolved struct {
 	//
 	// +kubebuilder:validation:Pattern=`^sha256:[a-f0-9]{64}$`
 	ScriptHash string `json:"scriptHash"`
+
+	// ResolveWithin is copied from the Runbook when the run starts.
+	//
+	// +optional
+	ResolveWithin string `json:"resolveWithin,omitempty"`
 }

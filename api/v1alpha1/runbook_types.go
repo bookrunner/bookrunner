@@ -13,6 +13,17 @@ const (
 	AnnotationResumeRequest = "bookrunner.github.io/resume-request"
 	// ConditionPaused is True while the runbook is paused after failures.
 	ConditionPaused = "Paused"
+
+	// LabelAlertFingerprint marks an execution created from an Alertmanager alert.
+	LabelAlertFingerprint = "bookrunner.github.io/alert-fingerprint"
+	// AnnotationAlertStartsAt is the alert start time, as Alertmanager sent it.
+	AnnotationAlertStartsAt = "bookrunner.github.io/alert-starts-at"
+	// AnnotationAlertResolvedAt is the alert end time, written once by the trigger service.
+	AnnotationAlertResolvedAt = "bookrunner.github.io/alert-resolved-at"
+
+	OutcomeResolved        = "Resolved"
+	OutcomeNotResolved     = "NotResolved"
+	OutcomeAlreadyResolved = "AlreadyResolved"
 )
 
 // Runbook is a reusable, reviewed action.
@@ -221,6 +232,16 @@ type Policy struct {
 	// +kubebuilder:validation:Pattern=`^([0-9]+(s|m|h))+$`
 	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="must be greater than zero"
 	StartWithin string `json:"startWithin,omitempty"`
+
+	// ResolveWithin is how long after a run ends the alert may still clear
+	// for the outcome to be Resolved.
+	//
+	// +optional
+	// +kubebuilder:default="15m"
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:Pattern=`^([0-9]+(s|m|h))+$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="must be greater than zero"
+	ResolveWithin string `json:"resolveWithin,omitempty"`
 }
 
 // Limit caps the number of runs on the same target within a time window.

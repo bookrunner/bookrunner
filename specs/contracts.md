@@ -66,6 +66,7 @@ One pure function evaluates an execution and returns the first rule that does no
 |---|---|---|
 | 1 | The Runbook exists (Q28) | Rejected, `RunbookNotFound`, immediately |
 | 2 | The start deadline has not passed | Expired, `StartDeadlinePassed` |
+| 2b | The execution is not tracked, or has no valid `alert-resolved-at` | Expired, `AlertResolved` |
 | 3a | The controller has processed the Runbook's current generation **and its latest resume request** | Stays Pending, `WaitingForRunbook` |
 | 3b | The Runbook is `Ready` | Rejected, `RunbookNotReady` |
 | 4a | The Runbook is not suspended (Q46) | Rejected, `Suspended` |
@@ -98,7 +99,7 @@ One pure function evaluates an execution and returns the first rule that does no
 | Skipped | `NothingToDo` |
 | Failed | `ScriptFailed`, `Timeout`, `ImagePullFailed`, `PodNotStarted`, `AccessSetupFailed`, `JobCreationFailed`, `JobMissing` |
 | Rejected | `RunbookNotFound`, `RunbookNotReady`, `Suspended`, `RunbookPaused`, `RequesterNotAllowed`, `InvalidParams`, `OutOfScope`, `LimitReached`, `TotalLimitReached` |
-| Expired | `StartDeadlinePassed` |
+| Expired | `StartDeadlinePassed`, `AlertResolved` |
 
 **Pending reasons (R4)**
 
@@ -116,7 +117,9 @@ A final phase never changes. `Timeout` means the script had started. `PodNotStar
 
 ### What is recorded (Q14, Q15)
 
-`status.resolved` holds the Runbook generation, mode, target, parameters including defaults, image reference, image ID, ClusterRole, timeout and script hash. `params` is left out if the runbook has none, so it stays optional in the CRD (R10). The requester is already in `spec.trigger`.
+`status.resolved` holds the Runbook generation, mode, target, parameters including defaults, image reference, image ID, ClusterRole, timeout, script hash and `resolveWithin`. `params` is left out if the runbook has none, so it stays optional in the CRD (R10). The requester is already in `spec.trigger`.
+
+An execution is tracked if its source is `alertmanager` and it has a valid `bookrunner.github.io/alert-starts-at`. Only tracked executions can be cancelled by rule 2b or receive `status.outcome`. `status.outcome` is written once, after the end sequence, and never changes the phase. The result is `Resolved`, `NotResolved` or `AlreadyResolved`. `alert-resolved-at` is cut to whole seconds before the comparison. The same second as `startedAt` is `AlreadyResolved`. The end of `resolveWithin` is included. If the annotation is missing, the controller waits until `finishedAt` + `resolveWithin` + 10 minutes, then writes `NotResolved`. After a restart it still checks the recorded times first.
 
 The full script is not copied into the status. It is in the execution's immutable ConfigMap, which exists as long as the execution does. After that, the audit log has the hash and Git has the text.
 
@@ -187,7 +190,7 @@ The controller holds one lock inside its process from the direct list of executi
 
 During `PreparingAccess` the controller evaluates the rules again every second, in this order:
 
-1. Rules 1 and 2. If one fails, the run ends and everything is released.
+1. Rules 1, 2 and 2b. If one fails, the run ends and everything is released.
 2. Rule 3a. If it fails, the execution stays in `PreparingAccess` and is evaluated again after 1 second. Nothing is created, removed or written, and it still uses capacity.
 3. Does it still hold the lock for the target that the current Runbook gives? If not, everything is released, and it is evaluated in the same round like a new execution, with all rules. If the target cannot be worked out, rule 6 rejects it.
 4. Rules 3b to 7. If one fails, the run is rejected and everything is released.
@@ -319,7 +322,7 @@ The controller reconciles Runbooks in chunk 3 and sets the `Ready` condition. `R
 | `UnknownPlaceholder` | The target uses an undeclared parameter |
 | `ClusterRoleNotFound` | The ClusterRole does not exist |
 | `ClusterRoleNotAllowed` | See "Roles a runbook may use" |
-| `RetentionTooShort` | The `limit` or `totalLimit` window is longer than the retention |
+| `RetentionTooShort` | The `limit` or `totalLimit` window, or `resolveWithin` + 10 minutes, is longer than the retention |
 
 The controller also sets the `Paused` condition. `Paused=True` has reason `ConsecutiveFailures`. `Paused=False` has reason `NotPaused`, `SpecChanged` or `Resumed`.
 
@@ -385,7 +388,7 @@ The service does not read Runbook objects (Q57). The controller checks parameter
 | Situation | Response |
 |---|---|
 | Execution created, or it already exists | 200 |
-| Alert with `status: resolved` | 200, ignored |
+| Alert with `status: resolved` | 200. Matching executions get `alert-resolved-at`. Missing or invalid `fingerprint`, or missing `endsAt`, is `missing_value`. `maxAlertAge` and routes do not apply |
 | Alert with the label `bookrunner_internal: "true"` | 200, ignored |
 | Alert older than `maxAlertAge` | 200, counted |
 | No matching route, or a missing value | 200, counted and logged |
@@ -414,7 +417,7 @@ hash    = first 12 hex characters of
 
 The response is JSON with one entry per alert: `result`, `route`, `runbook`, `params`, `owner`, `executionName`, `wouldCreate` and `executionExists`. `result` is `matched` when the webhook would create or reuse an execution. Other values match the webhook counters: `resolved`, `internal`, `too_old`, `no_route` and `missing_value`. A missing parameter also names `missingParam` and `missingField`.
 
-Explain does not check Runbook `Ready`, suspend, pausing, `allowedRequesters`, scope, lock, limit, total limit or capacity. Those remain controller decisions after an execution exists. Explain does not increment `bookrunner_trigger_alerts_total`. Invalid JSON is 400, a missing or wrong token is 401, and an API error during owner lookup or the existence check is 503.
+Explain does not check Runbook `Ready`, suspend, pausing, `allowedRequesters`, scope, lock, limit, total limit or capacity. Those remain controller decisions after an execution exists. Explain does not increment `bookrunner_trigger_alerts_total`. Resolved alerts are reported as `resolved` and change nothing. Invalid JSON is 400, a missing or wrong token is 401, and an API error during owner lookup or the existence check is 503.
 
 ### Authentication (Q63)
 
@@ -512,6 +515,10 @@ Nothing here blocks development.
 | Annotation on the lock with the holder's name | `bookrunner.github.io/execution` |
 | Resume request annotation | `bookrunner.github.io/resume-request` |
 | Access setup annotation | `bookrunner.github.io/access-started-at` |
+| Alert fingerprint label | `bookrunner.github.io/alert-fingerprint` |
+| Alert start annotation | `bookrunner.github.io/alert-starts-at` |
+| Alert resolved annotation | `bookrunner.github.io/alert-resolved-at` |
+| Trigger admission policy | `bookrunner-guarded-trigger` |
 | Routes ConfigMap and key | `bookrunner-routes`, `routes.yaml` |
 | Webhook token Secret and keys | `bookrunner-webhook-token`, `token` and optionally `token-previous` |
 
@@ -536,6 +543,7 @@ Nothing here blocks development.
 | `bookrunner_executions_active` | Gauge, executions that use capacity | `runbook` |
 | `bookrunner_executions_waiting` | Gauge, Pending executions that are not active | `reason` |
 | `bookrunner_runbook_paused` | Gauge, 0 or 1 | `runbook` |
+| `bookrunner_execution_outcomes_total` | Counter, when `status.outcome` is first written | `runbook`, `mode`, `result` |
 | `bookrunner_trigger_alerts_total` | Counter | `source`, `route`, `result` |
 | `bookrunner_trigger_routes_valid` | Gauge, 1 or 0 for the latest route file | none |
 
@@ -560,4 +568,4 @@ Nothing here blocks development.
 
 **Audit log**
 
-One JSON line on standard output for every phase change, with these fields: `audit` (always `true`), `event` (`phase`, `paused` or `resumed`), `time`, `execution`, `executionUID`, `runbook`, `runbookGeneration`, `mode`, `targetNamespace`, `targetKind`, `targetName`, `params`, `source`, `requestedBy`, `correlationId`, `phase`, `reason`, `message`, `jobName`, `image`, `scriptHash` and `exitCode`. Fields without a value are left out. Parameters must therefore never contain secrets. Pausing and resuming write a line with `event` set to `paused` or `resumed`, and with `runbook`, `runbookGeneration`, `reason` and `message`.
+One JSON line on standard output for every phase change, with these fields: `audit` (always `true`), `event` (`phase`, `paused`, `resumed` or `outcome`), `time`, `execution`, `executionUID`, `runbook`, `runbookGeneration`, `mode`, `targetNamespace`, `targetKind`, `targetName`, `params`, `source`, `requestedBy`, `correlationId`, `phase`, `reason`, `message`, `jobName`, `image`, `scriptHash` and `exitCode`. Fields without a value are left out. Parameters must therefore never contain secrets. Pausing and resuming write a line with `event` set to `paused` or `resumed`, and with `runbook`, `runbookGeneration`, `reason` and `message`. Deciding an outcome writes a line with `event: outcome`, plus `outcome` and `alertResolvedAt`.

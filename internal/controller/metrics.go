@@ -51,11 +51,19 @@ var (
 		Help: "1 if the runbook is paused, otherwise 0.",
 	}, []string{"runbook"})
 
+	executionOutcomes = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "bookrunner_execution_outcomes_total",
+		Help: "Alert outcomes decided for finished executions.",
+	}, []string{"runbook", "mode", "result"})
+
 	blockedMu   sync.Mutex
 	blockedRuns = map[string]struct{}{}
 
 	stormMu      sync.Mutex
 	stormStarted = map[string]struct{}{}
+
+	outcomeMu      sync.Mutex
+	outcomeStarted = map[string]struct{}{}
 )
 
 // durationBuckets covers runbook Jobs, whose default timeout is 5 minutes and
@@ -64,7 +72,7 @@ var durationBuckets = []float64{1, 5, 10, 30, 60, 120, 300, 600, 1800, 3600, 720
 
 func registerMetrics() {
 	metricsOnce.Do(func() {
-		metrics.Registry.MustRegister(executionsTotal, executionDuration, lastFailure, cleanupBlocked, executionsActive, executionsWaiting, runbookPaused)
+		metrics.Registry.MustRegister(executionsTotal, executionDuration, lastFailure, cleanupBlocked, executionsActive, executionsWaiting, runbookPaused, executionOutcomes)
 	})
 }
 
@@ -101,6 +109,34 @@ func clearCleanupBlocked(uid string) {
 	defer blockedMu.Unlock()
 	delete(blockedRuns, uid)
 	cleanupBlocked.Set(float64(len(blockedRuns)))
+}
+
+func recordOutcomeMetric(exec *v1alpha1.RunbookExecution) {
+	registerMetrics()
+	mode := ""
+	if exec.Status.Resolved != nil {
+		mode = exec.Status.Resolved.Mode
+	}
+	result := ""
+	if exec.Status.Outcome != nil {
+		result = exec.Status.Outcome.Result
+	}
+	executionOutcomes.WithLabelValues(exec.Spec.RunbookRef, mode, result).Inc()
+}
+
+func initOutcomeCounters(runbook string) {
+	registerMetrics()
+	outcomeMu.Lock()
+	defer outcomeMu.Unlock()
+	if _, ok := outcomeStarted[runbook]; ok {
+		return
+	}
+	outcomeStarted[runbook] = struct{}{}
+	for _, mode := range []string{v1alpha1.ModeDryRun, v1alpha1.ModeAuto} {
+		for _, result := range []string{v1alpha1.OutcomeResolved, v1alpha1.OutcomeNotResolved, v1alpha1.OutcomeAlreadyResolved} {
+			executionOutcomes.WithLabelValues(runbook, mode, result).Add(0)
+		}
+	}
 }
 
 func initStormCounters(runbook string) {
@@ -186,6 +222,7 @@ func (g *GaugeReporter) report(ctx context.Context) {
 	for i := range runbooks.Items {
 		rb := &runbooks.Items[i]
 		initStormCounters(rb.Name)
+		initOutcomeCounters(rb.Name)
 		setRunbookPausedMetric(rb.Name, pausedConditionTrue(rb))
 	}
 }

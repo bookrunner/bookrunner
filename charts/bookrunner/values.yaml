@@ -54,4 +54,5 @@ alertmanagerConfig:
   # Alert names to send, for example [KubeJobFailed]. Required when enabled.
   alerts: []
   groupWait: 30s
+  groupInterval: 1m
   repeatInterval: 3m

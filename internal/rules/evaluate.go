@@ -16,6 +16,7 @@ const (
 
 	ReasonRunbookNotFound     = "RunbookNotFound"
 	ReasonStartDeadline       = "StartDeadlinePassed"
+	ReasonAlertResolved       = "AlertResolved"
 	ReasonWaitingForRunbook   = "WaitingForRunbook"
 	ReasonRunbookNotReady     = "RunbookNotReady"
 	ReasonSuspended           = "Suspended"
@@ -93,7 +94,7 @@ func EvaluatePreLock(in Input) Result {
 	return evaluate(in, false)
 }
 
-// EvaluateEarly runs rules 1 and 2.
+// EvaluateEarly runs rules 1, 2 and 2b.
 func EvaluateEarly(in Input) Result {
 	if in.Execution == nil {
 		return reject(ReasonInvalidParams, "execution is missing")
@@ -110,6 +111,13 @@ func EvaluateEarly(in Input) Result {
 			Phase:   PhaseExpired,
 			Reason:  ReasonStartDeadline,
 			Message: "the start deadline has passed",
+		}
+	}
+	if AlertAlreadyCleared(in.Execution) {
+		return Result{
+			Phase:   PhaseExpired,
+			Reason:  ReasonAlertResolved,
+			Message: "the alert has already cleared",
 		}
 	}
 	return Result{Allowed: true}

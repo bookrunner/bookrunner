@@ -57,6 +57,124 @@ func TestAdmissionPolicies(t *testing.T) {
 	waitPhase(t, ctx, ok.Name, v1alpha1.PhaseSucceeded)
 }
 
+func TestGuardedTriggerAdmission(t *testing.T) {
+	if testCfg == nil {
+		t.Skip("envtest is not running")
+	}
+	ctx := context.Background()
+	ensureTriggerIdentity(t, ctx)
+	triggerClient := impersonatingClient(t, "system:serviceaccount:bookrunner-system:bookrunner-trigger")
+
+	ensureRole(t, ctx)
+	rb := sampleRunbook(unique("trig-admit"), v1alpha1.ModeDryRun, "echo RB_DRY_RUN")
+	createRunbook(t, ctx, rb)
+	exec := trackedExecution(unique("ex-trig"), rb.Name, "b1946ac92492d234")
+	if err := testClient.Create(ctx, exec); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := triggerClient.Get(ctx, types.NamespacedName{Namespace: NamespaceRunbooks, Name: exec.Name}, exec); err != nil {
+		t.Fatal(err)
+	}
+	if exec.Annotations == nil {
+		exec.Annotations = map[string]string{}
+	}
+	exec.Annotations[v1alpha1.AnnotationAlertResolvedAt] = "2027-01-12T03:14:40.107Z"
+	if err := triggerClient.Update(ctx, exec); err != nil {
+		t.Fatalf("trigger should write alert-resolved-at once: %v", err)
+	}
+
+	if err := triggerClient.Get(ctx, types.NamespacedName{Namespace: NamespaceRunbooks, Name: exec.Name}, exec); err != nil {
+		t.Fatal(err)
+	}
+	exec.Annotations[v1alpha1.AnnotationAlertResolvedAt] = "2027-01-12T03:15:00Z"
+	if err := triggerClient.Update(ctx, exec); err == nil {
+		t.Fatal("trigger must not change alert-resolved-at")
+	}
+
+	if err := triggerClient.Get(ctx, types.NamespacedName{Namespace: NamespaceRunbooks, Name: exec.Name}, exec); err != nil {
+		t.Fatal(err)
+	}
+	exec.Annotations["other"] = "x"
+	if err := triggerClient.Update(ctx, exec); err == nil {
+		t.Fatal("trigger must not add other annotations")
+	}
+
+	if err := triggerClient.Get(ctx, types.NamespacedName{Namespace: NamespaceRunbooks, Name: exec.Name}, exec); err != nil {
+		t.Fatal(err)
+	}
+	exec.Status.Phase = v1alpha1.PhaseSucceeded
+	if err := triggerClient.Status().Update(ctx, exec); err == nil {
+		t.Fatal("trigger must not write status")
+	}
+
+	ctrlClient := impersonatingClient(t, "system:serviceaccount:bookrunner-system:bookrunner-controller")
+	if err := testClient.Get(ctx, types.NamespacedName{Namespace: NamespaceRunbooks, Name: exec.Name}, exec); err != nil {
+		t.Fatal(err)
+	}
+	if exec.Annotations == nil {
+		exec.Annotations = map[string]string{}
+	}
+	exec.Annotations["bookrunner.github.io/image-pull-error"] = "true"
+	if err := ctrlClient.Update(ctx, exec); err != nil {
+		t.Fatalf("controller updates must still be allowed: %v", err)
+	}
+}
+
+func ensureTriggerIdentity(t *testing.T, ctx context.Context) {
+	t.Helper()
+	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "bookrunner-trigger", Namespace: controllerNamespace}}
+	if err := testClient.Create(ctx, sa); err != nil && !apierrors.IsAlreadyExists(err) {
+		t.Fatal(err)
+	}
+	role := &rbacv1.Role{
+		ObjectMeta: metav1.ObjectMeta{Name: "bookrunner-trigger", Namespace: NamespaceRunbooks},
+		Rules: []rbacv1.PolicyRule{{
+			APIGroups: []string{"bookrunner.github.io"},
+			Resources: []string{"runbookexecutions"},
+			Verbs:     []string{"create", "get", "list", "patch", "update"},
+		}},
+	}
+	if err := testClient.Create(ctx, role); err != nil && !apierrors.IsAlreadyExists(err) {
+		t.Fatal(err)
+	}
+	binding := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "bookrunner-trigger", Namespace: NamespaceRunbooks},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role.Name},
+		Subjects: []rbacv1.Subject{{
+			Kind:      rbacv1.ServiceAccountKind,
+			Name:      "bookrunner-trigger",
+			Namespace: controllerNamespace,
+		}},
+	}
+	if err := testClient.Create(ctx, binding); err != nil && !apierrors.IsAlreadyExists(err) {
+		t.Fatal(err)
+	}
+	ctrlRole := &rbacv1.Role{
+		ObjectMeta: metav1.ObjectMeta{Name: "bookrunner-controller-execution-test", Namespace: NamespaceRunbooks},
+		Rules: []rbacv1.PolicyRule{{
+			APIGroups: []string{"bookrunner.github.io"},
+			Resources: []string{"runbookexecutions"},
+			Verbs:     []string{"get", "update", "patch"},
+		}},
+	}
+	if err := testClient.Create(ctx, ctrlRole); err != nil && !apierrors.IsAlreadyExists(err) {
+		t.Fatal(err)
+	}
+	ctrlBind := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "bookrunner-controller-execution-test", Namespace: NamespaceRunbooks},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: ctrlRole.Name},
+		Subjects: []rbacv1.Subject{{
+			Kind:      rbacv1.ServiceAccountKind,
+			Name:      "bookrunner-controller",
+			Namespace: controllerNamespace,
+		}},
+	}
+	if err := testClient.Create(ctx, ctrlBind); err != nil && !apierrors.IsAlreadyExists(err) {
+		t.Fatal(err)
+	}
+}
+
 func TestGuardedControllerAdmission(t *testing.T) {
 	if testCfg == nil {
 		t.Skip("envtest is not running")

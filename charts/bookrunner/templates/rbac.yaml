@@ -102,9 +102,6 @@ kind: ClusterRole
 metadata:
   name: bookrunner-trigger
 rules:
-  - apiGroups: ["bookrunner.github.io"]
-    resources: ["runbookexecutions"]
-    verbs: ["create", "get"]
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get"]
@@ -122,6 +119,30 @@ metadata:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
+  name: bookrunner-trigger
+subjects:
+  - kind: ServiceAccount
+    name: bookrunner-trigger
+    namespace: {{ .Values.namespaces.system }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: bookrunner-trigger
+  namespace: {{ .Values.namespaces.runbooks }}
+rules:
+  - apiGroups: ["bookrunner.github.io"]
+    resources: ["runbookexecutions"]
+    verbs: ["create", "get", "list", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: bookrunner-trigger
+  namespace: {{ .Values.namespaces.runbooks }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
   name: bookrunner-trigger
 subjects:
   - kind: ServiceAccount

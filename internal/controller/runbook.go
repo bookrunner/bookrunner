@@ -167,6 +167,17 @@ func (r *RunbookReconciler) evaluateReady(ctx context.Context, rb *v1alpha1.Runb
 	if err := windowFitsRetention(rb.Spec.Policy.TotalLimit.Window, "1h", "totalLimit", retention); err != nil {
 		return metav1.ConditionFalse, reasonRetentionTooShort, err.Error(), nil
 	}
+	resolveWithin := rb.Spec.Policy.ResolveWithin
+	if resolveWithin == "" {
+		resolveWithin = "15m"
+	}
+	parsed, err := time.ParseDuration(resolveWithin)
+	if err != nil {
+		return metav1.ConditionFalse, reasonRetentionTooShort, "resolveWithin is invalid: " + err.Error(), nil
+	}
+	if parsed+10*time.Minute > retention {
+		return metav1.ConditionFalse, reasonRetentionTooShort, "resolveWithin " + resolveWithin + " plus 10 minutes is longer than retention " + retention.String(), nil
+	}
 	return metav1.ConditionTrue, reasonReady, "the runbook can be used", nil
 }
 

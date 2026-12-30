@@ -45,6 +45,18 @@ func TestEvaluateReasons(t *testing.T) {
 			reason: ReasonStartDeadline,
 		},
 		{
+			name: "alert already cleared",
+			mutate: func(in *Input) {
+				in.Execution.Spec.Trigger.Source = "alertmanager"
+				in.Execution.Annotations = map[string]string{
+					v1alpha1.AnnotationAlertStartsAt:   "2026-12-24T08:00:00.412Z",
+					v1alpha1.AnnotationAlertResolvedAt: "2026-12-24T08:01:00.107Z",
+				}
+			},
+			phase:  PhaseExpired,
+			reason: ReasonAlertResolved,
+		},
+		{
 			name: "runbook not processed",
 			mutate: func(in *Input) {
 				in.Runbook.Status.Conditions[0].ObservedGeneration = 0

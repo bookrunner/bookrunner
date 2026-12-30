@@ -243,6 +243,17 @@ spec:
                     maximum: 20
                     minimum: 0
                     type: integer
+                  resolveWithin:
+                    default: 15m
+                    description: |-
+                      ResolveWithin is how long after a run ends the alert may still clear
+                      for the outcome to be Resolved.
+                    maxLength: 32
+                    pattern: ^([0-9]+(s|m|h))+$
+                    type: string
+                    x-kubernetes-validations:
+                    - message: must be greater than zero
+                      rule: duration(self) > duration('0s')
                   scope:
                     description: Scope limits which targets the runbook may act on.
                     properties:

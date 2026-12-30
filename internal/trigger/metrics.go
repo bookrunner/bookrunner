@@ -39,6 +39,7 @@ func setRoutesValid(ok bool) {
 }
 
 func initRouteCounters(cfg *Config) {
+	alertsTotal.WithLabelValues("alertmanager", "", "refused").Add(0)
 	for _, route := range cfg.Routes {
 		alertsTotal.WithLabelValues("alertmanager", route.Name, "refused").Add(0)
 	}

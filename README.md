@@ -48,6 +48,35 @@ helm upgrade --install bookrunner charts/bookrunner --set alertmanagerConfig.ena
 
 It sends the listed alerts to the trigger and keeps routing them to the other receivers (`continue: true`). The Alertmanager must pick it up from the chart's namespace and must not add a namespace matcher to it: with the default `alertmanagerConfigMatcherStrategy` (`OnNamespace`) the route only matches alerts of that namespace, so set the strategy to `None` and check the route in `/api/v2/status`.
 
+The webhook receiver must have `send_resolved: true`, which is the default. Without it, every outcome is `NotResolved` and no waiting run is cancelled. `group_interval` must stay clearly below 10 minutes. The chart's `AlertmanagerConfig` sets it to 1 minute.
+
+For a runbook in `Auto` with a good clear rate, the pager can wait:
+
+```yaml
+route:
+  receiver: pager
+  routes:
+    - matchers: [ 'alertname="BookrunnerTest"' ]
+      receiver: bookrunner
+      group_by: ['...']
+      group_wait: 0s
+      group_interval: 1m
+      continue: true
+    - matchers: [ 'alertname="BookrunnerTest"' ]
+      receiver: pager
+      group_by: ['...']
+      group_wait: 5m
+```
+
+If the alert clears within 5 minutes, nobody is paged. `group_by: ['...']` puts each alert in its own group. The cost is that every page for this alert comes 5 minutes later.
+
+## Release notes
+
+- All runbooks get `resolveWithin: 15m`.
+- Alert runs that have not started are now cancelled when their alert clears. This cannot be turned off.
+- The CRDs must be upgraded before the services.
+- Alertmanager must send resolved alerts.
+
 Sample runbooks and executions are in `specs/sample-runbooks.yaml` and `specs/sample-executions.yaml`. On kind, `requestedBy` is `kubernetes-admin`. Check the local user with `kubectl auth whoami`.
 
 To see which runbook an alert would start, without creating an execution:
