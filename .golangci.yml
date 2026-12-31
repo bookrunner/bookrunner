@@ -23,3 +23,23 @@ linters:
               desc: the controller must not import the trigger service
             - pkg: github.com/bookrunner/bookrunner/cmd/trigger
               desc: the controller must not import the trigger service
+        notify-isolation:
+          files:
+            - "**/internal/notify/**"
+          deny:
+            - pkg: github.com/bookrunner/bookrunner/internal/controller
+              desc: notifications must not import the controller
+            - pkg: github.com/bookrunner/bookrunner/internal/trigger
+              desc: notifications must not import the trigger service
+            - pkg: github.com/bookrunner/bookrunner/cmd/controller
+              desc: notifications must not import the controller
+            - pkg: github.com/bookrunner/bookrunner/cmd/trigger
+              desc: notifications must not import the trigger service
+        notify-importers:
+          files:
+            - "**/cmd/trigger/**"
+            - "**/internal/trigger/**"
+            - "**/internal/controller/**"
+          deny:
+            - pkg: github.com/bookrunner/bookrunner/internal/notify
+              desc: only cmd/controller may import notifications

@@ -31,6 +31,7 @@ spec:
             - --job-memory-request={{ .Values.jobResources.requests.memory }}
             - --job-memory-limit={{ .Values.jobResources.limits.memory }}
             - --max-concurrent-executions={{ .Values.controller.maxConcurrentExecutions }}
+            - --cluster-name={{ .Values.controller.clusterName }}
           {{- with .Values.controller.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
@@ -53,6 +54,22 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+          volumeMounts:
+            - name: notifications
+              mountPath: /etc/bookrunner/notifications
+              readOnly: true
+            - name: notification-secrets
+              mountPath: /etc/bookrunner/notification-secrets
+              readOnly: true
+      volumes:
+        - name: notifications
+          configMap:
+            name: bookrunner-notifications
+            optional: true
+        - name: notification-secrets
+          secret:
+            secretName: bookrunner-notification-secrets
+            optional: true
 ---
 apiVersion: v1
 kind: Service

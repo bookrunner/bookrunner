@@ -484,6 +484,30 @@ spec:
               lastResumeRequest:
                 description: LastResumeRequest is the last processed value of the resume-request annotation.
                 type: string
+              notifications:
+                description: Notifications records, by receiver, which pause events were sent or dropped.
+                type: object
+                additionalProperties:
+                  type: object
+                  properties:
+                    paused:
+                      type: object
+                      properties:
+                        transitionTime:
+                          format: date-time
+                          type: string
+                        result:
+                          enum: [Sent, Dropped]
+                          type: string
+                    resumed:
+                      type: object
+                      properties:
+                        transitionTime:
+                          format: date-time
+                          type: string
+                        result:
+                          enum: [Sent, Dropped]
+                          type: string
               observedGeneration:
                 description: ObservedGeneration is the generation the conditions refer to.
                 format: int64
@@ -632,6 +656,18 @@ spec:
                 description: Message is an explanation for people.
                 maxLength: 4096
                 type: string
+              notifications:
+                description: Notifications records, by receiver, which events were sent or dropped.
+                type: object
+                additionalProperties:
+                  type: object
+                  properties:
+                    finished:
+                      enum: [Sent, Dropped]
+                      type: string
+                    outcome:
+                      enum: [Sent, Dropped]
+                      type: string
               outcome:
                 description: |-
                   Outcome records whether the alert cleared after an alert-triggered run.

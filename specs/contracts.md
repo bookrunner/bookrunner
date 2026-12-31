@@ -123,6 +123,8 @@ An execution is tracked if its source is `alertmanager` and it has a valid `book
 
 The full script is not copied into the status. It is in the execution's immutable ConfigMap, which exists as long as the execution does. After that, the audit log has the hash and Git has the text.
 
+`status.notifications` records, by receiver, whether `finished` and `outcome` were `Sent` or `Dropped`.
+
 ### Run limit (Q44, Q45)
 
 - The limit applies per Runbook and resolved target.
@@ -326,6 +328,8 @@ The controller reconciles Runbooks in chunk 3 and sets the `Ready` condition. `R
 
 The controller also sets the `Paused` condition. `Paused=True` has reason `ConsecutiveFailures`. `Paused=False` has reason `NotPaused`, `SpecChanged` or `Resumed`.
 
+`status.notifications` records, by receiver, the last `paused` and `resumed` events, each with the condition time and `Sent` or `Dropped`.
+
 ## 7. Retention (Q84)
 
 The controller deletes executions in a final phase once `finishedAt` is older than its retention setting. The default is 168 hours. Because a longer limit window makes the Runbook `Ready=False`, retention never deletes an execution that is still needed.
@@ -521,6 +525,10 @@ Nothing here blocks development.
 | Trigger admission policy | `bookrunner-guarded-trigger` |
 | Routes ConfigMap and key | `bookrunner-routes`, `routes.yaml` |
 | Webhook token Secret and keys | `bookrunner-webhook-token`, `token` and optionally `token-previous` |
+| Notifications ConfigMap and keys | `bookrunner-notifications`, `notifications.yaml` and optionally `ca.crt` |
+| Notification Secret keys | `bookrunner-notification-secrets`, `<receiver>`, `<receiver>.token`, `<receiver>.hmac` |
+| Notification mounts | `/etc/bookrunner/notifications`, `/etc/bookrunner/notification-secrets` |
+| Notification headers | `X-Bookrunner-Event`, `X-Bookrunner-Id`, `X-Bookrunner-Signature` |
 
 **Ports and paths**
 
@@ -546,6 +554,9 @@ Nothing here blocks development.
 | `bookrunner_execution_outcomes_total` | Counter, when `status.outcome` is first written | `runbook`, `mode`, `result` |
 | `bookrunner_trigger_alerts_total` | Counter | `source`, `route`, `result` |
 | `bookrunner_trigger_routes_valid` | Gauge, 1 or 0 for the latest route file | none |
+| `bookrunner_notifications_total` | Counter. `sent` and `dropped` count events, `failed` counts attempts | `receiver`, `event`, `result` |
+| `bookrunner_notifications_oldest_pending_seconds` | Gauge, age of the oldest due event, or 0 | `receiver` |
+| `bookrunner_notifications_config_valid` | Gauge, 1 or 0. Not reported if there is no configuration | none |
 
 - `result` is one of `created`, `exists`, `resolved`, `internal`, `too_old`, `no_route`, `missing_value`, `refused` or `error`.
 - If a Runbook does not exist, its label value is empty. Execution, correlation and trace IDs are never labels.
@@ -560,12 +571,25 @@ Nothing here blocks development.
 | `BookrunnerExecutionRefused` | `increase(bookrunner_trigger_alerts_total{result="refused"}[15m]) > 0` |
 | `BookrunnerRunbookPaused` | `max by (runbook) (bookrunner_runbook_paused) == 1` |
 | `BookrunnerStormRejected` | `sum by (runbook) (increase(bookrunner_executions_total{reason="TotalLimitReached"}[15m])) > 0` |
+| `BookrunnerNotificationsDelayed` | `max by (receiver) (bookrunner_notifications_oldest_pending_seconds) > 600` for 5 minutes |
+| `BookrunnerNotificationsDropped` | `sum by (receiver) (increase(bookrunner_notifications_total{result="dropped"}[15m])) > 0` |
+| `BookrunnerNotificationsInvalid` | `bookrunner_notifications_config_valid == 0` for 5 minutes |
 
 - The failure alert uses a timestamp because `increase()` misses the first failure of a new series.
 - To catch the first refusal, the trigger service sets the `refused` counter of each route to 0 when it loads the routes.
-- All four alerts carry the label `bookrunner_internal: "true"`. The trigger service ignores such alerts, so Bookrunner can never start a runbook because of its own failure.
+- All of these alerts carry the label `bookrunner_internal: "true"`. The trigger service ignores such alerts, so Bookrunner can never start a runbook because of its own failure.
 - When the Prometheus Operator CRDs are present, the chart installs a `PrometheusRule` and `ServiceMonitor`s for the controller and trigger. kube-prometheus-stack needs matching labels in `prometheus.labels`. Without those CRDs, the same rules stay in ConfigMap `bookrunner-alerts`.
 
 **Audit log**
 
 One JSON line on standard output for every phase change, with these fields: `audit` (always `true`), `event` (`phase`, `paused`, `resumed` or `outcome`), `time`, `execution`, `executionUID`, `runbook`, `runbookGeneration`, `mode`, `targetNamespace`, `targetKind`, `targetName`, `params`, `source`, `requestedBy`, `correlationId`, `phase`, `reason`, `message`, `jobName`, `image`, `scriptHash` and `exitCode`. Fields without a value are left out. Parameters must therefore never contain secrets. Pausing and resuming write a line with `event` set to `paused` or `resumed`, and with `runbook`, `runbookGeneration`, `reason` and `message`. Deciding an outcome writes a line with `event: outcome`, plus `outcome` and `alertResolvedAt`.
+
+## 16. Notifications
+
+The leading controller posts events to the receivers in ConfigMap `bookrunner-notifications`. Without that ConfigMap, notifications are off. The file is not part of the chart. `version` must be `v1alpha1`.
+
+Events are `finished`, `outcome`, `paused` and `resumed`. `finished` waits until the finalizer is gone. `outcome` waits only while `finished` is still due for the same receiver. Age is measured from the event time. An event the loop has already seen is `Dropped` when it becomes older than 1 hour. An event that was already older than 1 hour when first seen is ignored.
+
+The controller records delivery with a merge patch on `status.notifications`. Other status writes keep the resource version they read. Pause events, audit lines and final-phase metrics are written only after the status save succeeds.
+
+Webhook messages use the JSON format in `docs/notification-v1.schema.json`. Slack messages are plain text, at most one per second. `Rejected` and `Expired` are grouped by phase, runbook and reason.

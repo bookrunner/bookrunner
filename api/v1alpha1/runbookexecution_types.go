@@ -160,6 +160,26 @@ type RunbookExecutionStatus struct {
 	//
 	// +optional
 	Outcome *Outcome `json:"outcome,omitempty"`
+
+	// Notifications records, by receiver, which events were sent or dropped.
+	//
+	// +optional
+	Notifications map[string]ExecutionNotification `json:"notifications,omitempty"`
+}
+
+// ExecutionNotification is the delivery record of one receiver.
+type ExecutionNotification struct {
+	// Finished is Sent or Dropped.
+	//
+	// +optional
+	// +kubebuilder:validation:Enum=Sent;Dropped
+	Finished string `json:"finished,omitempty"`
+
+	// Outcome is Sent or Dropped.
+	//
+	// +optional
+	// +kubebuilder:validation:Enum=Sent;Dropped
+	Outcome string `json:"outcome,omitempty"`
 }
 
 // Outcome is whether the alert cleared in time after a run.

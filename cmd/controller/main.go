@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/bookrunner/bookrunner/internal/controller"
+	"github.com/bookrunner/bookrunner/internal/notify"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -20,6 +21,7 @@ func main() {
 	var runbooksNamespace, systemNamespace, protected, cpuRequest, memoryRequest, memoryLimit string
 	var leaderElection bool
 	var maxConcurrent int
+	var clusterName string
 	flag.DurationVar(&retention, "retention", 168*time.Hour, "how long finished executions are kept")
 	flag.IntVar(&maxConcurrent, "max-concurrent-executions", 10, "how many executions may be active at once")
 	flag.StringVar(&runbooksNamespace, "runbooks-namespace", "runbooks", "namespace for Runbooks, RunbookExecutions and Jobs")
@@ -29,6 +31,7 @@ func main() {
 	flag.StringVar(&memoryRequest, "job-memory-request", "64Mi", "memory request for runbook Jobs")
 	flag.StringVar(&memoryLimit, "job-memory-limit", "256Mi", "memory limit for runbook Jobs")
 	flag.BoolVar(&leaderElection, "leader-elect", true, "enable leader election")
+	flag.StringVar(&clusterName, "cluster-name", "", "cluster name shown in notifications")
 	opts := zap.Options{Development: false}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
@@ -72,6 +75,14 @@ func main() {
 	}
 	if err := controller.Setup(mgr, cfg); err != nil {
 		ctrl.Log.Error(err, "unable to set up controllers")
+		os.Exit(1)
+	}
+	if err := mgr.Add(&notify.Notifier{
+		Client:    mgr.GetClient(),
+		Namespace: runbooksNamespace,
+		Cluster:   clusterName,
+	}); err != nil {
+		ctrl.Log.Error(err, "unable to set up notifications")
 		os.Exit(1)
 	}
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {

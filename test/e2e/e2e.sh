@@ -277,11 +277,69 @@ for _ in $(seq 1 30); do
   resolved="$(kubectl -n runbooks get rbx "$alert_exec" -o jsonpath='{.metadata.annotations.bookrunner\.github\.io/alert-resolved-at}')"
   outcome="$(kubectl -n runbooks get rbx "$alert_exec" -o jsonpath='{.status.outcome.result}')"
   if [[ -n "$resolved" && ( "$outcome" == "Resolved" || "$outcome" == "AlreadyResolved" ) ]]; then
+    break
+  fi
+  sleep 2
+done
+if [[ -z "$resolved" || ( "$outcome" != "Resolved" && "$outcome" != "AlreadyResolved" ) ]]; then
+  kubectl -n runbooks get rbx "$alert_exec" -o yaml
+  echo "resolved alert did not annotate the run or record an outcome" >&2
+  exit 1
+fi
+
+kubectl -n bookrunner-system create configmap notify-recv --from-literal=server.py='
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class H(BaseHTTPRequestHandler):
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", 0))
+        open("/tmp/events", "a").write(self.rfile.read(n).decode() + "\n")
+        self.send_response(204)
+        self.end_headers()
+    def log_message(self, *_):
+        return
+HTTPServer(("0.0.0.0", 8080), H).serve_forever()
+'
+kubectl apply -f - <<'EOF'
+apiVersion: v1
+kind: Pod
+metadata:
+  name: notify-recv
+  namespace: bookrunner-system
+  labels:
+    app: notify-recv
+spec:
+  containers:
+    - name: notify-recv
+      image: python:3.12-alpine
+      command: ["python", "/server.py"]
+      volumeMounts:
+        - name: server
+          mountPath: /server.py
+          subPath: server.py
+  volumes:
+    - name: server
+      configMap:
+        name: notify-recv
+EOF
+kubectl -n bookrunner-system wait --for=condition=Ready pod/notify-recv --timeout=120s
+kubectl -n bookrunner-system expose pod notify-recv --port=8080 --name=notify-recv
+kubectl -n bookrunner-system create configmap bookrunner-notifications --from-literal=notifications.yaml='
+version: v1alpha1
+receivers:
+  - name: e2e
+    type: webhook
+    url: http://notify-recv.bookrunner-system.svc:8080/hooks
+    allowHTTP: true
+'
+
+for _ in $(seq 1 90); do
+  events="$(kubectl -n bookrunner-system exec notify-recv -- cat /tmp/events 2>/dev/null || true)"
+  if printf "%s" "$events" | grep -q '"event":"finished"' && printf "%s" "$events" | grep -q '"event":"outcome"'; then
     echo "e2e passed"
     exit 0
   fi
   sleep 2
 done
 kubectl -n runbooks get rbx "$alert_exec" -o yaml
-echo "resolved alert did not annotate the run or record an outcome" >&2
+echo "notification receiver did not get finished and outcome" >&2
 exit 1

@@ -41,6 +41,20 @@ spec:
           expr: sum by (runbook) (increase(bookrunner_executions_total{reason="TotalLimitReached"}[15m])) > 0
           labels:
             bookrunner_internal: "true"
+        - alert: BookrunnerNotificationsDelayed
+          expr: max by (receiver) (bookrunner_notifications_oldest_pending_seconds) > 600
+          for: 5m
+          labels:
+            bookrunner_internal: "true"
+        - alert: BookrunnerNotificationsDropped
+          expr: sum by (receiver) (increase(bookrunner_notifications_total{result="dropped"}[15m])) > 0
+          labels:
+            bookrunner_internal: "true"
+        - alert: BookrunnerNotificationsInvalid
+          expr: bookrunner_notifications_config_valid == 0
+          for: 5m
+          labels:
+            bookrunner_internal: "true"
 {{- else }}
 apiVersion: v1
 kind: ConfigMap
@@ -76,6 +90,20 @@ data:
               bookrunner_internal: "true"
           - alert: BookrunnerStormRejected
             expr: sum by (runbook) (increase(bookrunner_executions_total{reason="TotalLimitReached"}[15m])) > 0
+            labels:
+              bookrunner_internal: "true"
+          - alert: BookrunnerNotificationsDelayed
+            expr: max by (receiver) (bookrunner_notifications_oldest_pending_seconds) > 600
+            for: 5m
+            labels:
+              bookrunner_internal: "true"
+          - alert: BookrunnerNotificationsDropped
+            expr: sum by (receiver) (increase(bookrunner_notifications_total{result="dropped"}[15m])) > 0
+            labels:
+              bookrunner_internal: "true"
+          - alert: BookrunnerNotificationsInvalid
+            expr: bookrunner_notifications_config_valid == 0
+            for: 5m
             labels:
               bookrunner_internal: "true"
 {{- end }}

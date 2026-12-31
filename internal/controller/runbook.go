@@ -44,17 +44,39 @@ func (r *RunbookReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, err
 	}
 	setReady(&rb, status, reason, message)
-	if err := r.reconcilePause(ctx, &rb, previousGeneration); err != nil {
+	notice, err := r.reconcilePause(ctx, &rb, previousGeneration)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if err := r.Status().Update(ctx, &rb); err != nil {
 		return ctrl.Result{}, err
 	}
+	r.emitPauseNotice(&rb, notice)
 	initStormCounters(rb.Name)
 	return ctrl.Result{}, nil
 }
 
-func (r *RunbookReconciler) reconcilePause(ctx context.Context, rb *v1alpha1.Runbook, previousGeneration int64) error {
+type pauseNotice struct {
+	paused  bool
+	resumed bool
+	reason  string
+	message string
+}
+
+func (r *RunbookReconciler) emitPauseNotice(rb *v1alpha1.Runbook, notice pauseNotice) {
+	if notice.paused {
+		r.event(rb, corev1.EventTypeWarning, "Paused", notice.message)
+		writeRunbookAudit(rb, "paused", "ConsecutiveFailures", notice.message)
+	}
+	if notice.resumed {
+		r.event(rb, corev1.EventTypeNormal, "Resumed", notice.message)
+		writeRunbookAudit(rb, "resumed", notice.reason, notice.message)
+	}
+	setRunbookPausedMetric(rb.Name, pausedConditionTrue(rb))
+}
+
+func (r *RunbookReconciler) reconcilePause(ctx context.Context, rb *v1alpha1.Runbook, previousGeneration int64) (pauseNotice, error) {
+	var notice pauseNotice
 	now := metav1.Now()
 	wasPaused := pausedConditionTrue(rb)
 	resumed := false
@@ -90,17 +112,16 @@ func (r *RunbookReconciler) reconcilePause(ctx context.Context, rb *v1alpha1.Run
 
 	executions, err := r.runbookFacts(ctx, rb.Name)
 	if err != nil {
-		return err
+		return notice, err
 	}
 	if pause, names := rules.MustPause(rb, executions); pause {
 		message := fmt.Sprintf("paused after consecutive failures: %v", names)
 		setPaused(rb, metav1.ConditionTrue, "ConsecutiveFailures", message)
 		if !wasPaused {
-			r.event(rb, corev1.EventTypeWarning, "Paused", message)
-			writeRunbookAudit(rb, "paused", "ConsecutiveFailures", message)
+			notice.paused = true
+			notice.message = message
 		}
-		setRunbookPausedMetric(rb.Name, true)
-		return nil
+		return notice, nil
 	}
 	if !pausedConditionTrue(rb) {
 		reason := "NotPaused"
@@ -115,11 +136,11 @@ func (r *RunbookReconciler) reconcilePause(ctx context.Context, rb *v1alpha1.Run
 		setPaused(rb, metav1.ConditionFalse, reason, message)
 	}
 	if resumed {
-		r.event(rb, corev1.EventTypeNormal, "Resumed", resumeMessage)
-		writeRunbookAudit(rb, "resumed", resumeReason, resumeMessage)
+		notice.resumed = true
+		notice.reason = resumeReason
+		notice.message = resumeMessage
 	}
-	setRunbookPausedMetric(rb.Name, pausedConditionTrue(rb))
-	return nil
+	return notice, nil
 }
 
 func (r *RunbookReconciler) runbookFacts(ctx context.Context, name string) ([]rules.ExecutionFact, error) {

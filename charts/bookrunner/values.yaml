@@ -15,6 +15,7 @@ controller:
   replicas: 2
   retention: 168h
   maxConcurrentExecutions: 10
+  clusterName: ""
   resources: {}
 trigger:
   image: trigger

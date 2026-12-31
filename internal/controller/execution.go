@@ -766,10 +766,12 @@ func (r *ExecutionReconciler) writeEvaluation(ctx context.Context, exec *v1alpha
 	if isFinalPhase(result.Phase) {
 		finished := metav1.NewTime(r.now())
 		exec.Status.FinishedAt = &finished
-		recordFinalMetrics(exec)
 	}
 	if err := r.writeStatus(ctx, exec); err != nil {
 		return ctrl.Result{}, err
+	}
+	if isFinalPhase(result.Phase) {
+		recordFinalMetrics(exec)
 	}
 	if result.Phase == v1alpha1.PhasePending {
 		if result.Reason == rules.ReasonWaitingForCapacity {

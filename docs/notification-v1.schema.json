@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Bookrunner notification v1",
+  "type": "object",
+  "required": ["version", "id", "event", "eventTime", "sentAt", "runbook"],
+  "properties": {
+    "version": { "const": "v1" },
+    "id": { "type": "string", "minLength": 1 },
+    "event": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Known values: finished, outcome, paused, resumed. Clients must ignore events they do not know. More events can be added within v1."
+    },
+    "eventTime": { "type": "string", "minLength": 1 },
+    "sentAt": { "type": "string", "minLength": 1 },
+    "cluster": { "type": "string", "minLength": 1 },
+    "runbook": { "$ref": "#/$defs/runbook" },
+    "execution": { "$ref": "#/$defs/execution" }
+  },
+  "if": {
+    "properties": { "event": { "enum": ["finished", "outcome"] } },
+    "required": ["event"]
+  },
+  "then": { "required": ["execution"] },
+  "$defs": {
+    "runbook": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "owner": { "type": "string", "minLength": 1 },
+        "generation": { "type": "integer", "minimum": 1 },
+        "paused": { "type": "boolean" },
+        "reason": { "type": "string", "minLength": 1 },
+        "message": { "type": "string", "minLength": 1 }
+      }
+    },
+    "execution": {
+      "type": "object",
+      "required": ["name", "uid"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "uid": { "type": "string", "minLength": 1 },
+        "phase": {
+          "type": "string",
+          "enum": ["Succeeded", "Skipped", "Failed", "Rejected", "Expired"]
+        },
+        "reason": { "type": "string", "minLength": 1 },
+        "message": { "type": "string", "minLength": 1 },
+        "exitCode": { "type": "integer" },
+        "mode": { "type": "string", "minLength": 1 },
+        "target": { "$ref": "#/$defs/target" },
+        "params": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "source": { "type": "string", "minLength": 1 },
+        "requestedBy": { "type": "string", "minLength": 1 },
+        "correlationId": { "type": "string", "minLength": 1 },
+        "createdAt": { "type": "string", "minLength": 1 },
+        "startedAt": { "type": "string", "minLength": 1 },
+        "finishedAt": { "type": "string", "minLength": 1 },
+        "outcome": { "$ref": "#/$defs/outcome" }
+      }
+    },
+    "target": {
+      "type": "object",
+      "required": ["kind", "name", "namespace"],
+      "properties": {
+        "kind": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "namespace": { "type": "string", "minLength": 1 }
+      }
+    },
+    "outcome": {
+      "type": "object",
+      "required": ["result"],
+      "properties": {
+        "result": {
+          "type": "string",
+          "enum": ["Resolved", "NotResolved", "AlreadyResolved"]
+        },
+        "alertResolvedAt": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

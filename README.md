@@ -70,12 +70,36 @@ route:
 
 If the alert clears within 5 minutes, nobody is paged. `group_by: ['...']` puts each alert in its own group. The cost is that every page for this alert comes 5 minutes later.
 
+To send notifications, create ConfigMap `bookrunner-notifications` in the system namespace. Without it, nothing is sent.
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: bookrunner-notifications
+  namespace: bookrunner-system
+data:
+  notifications.yaml: |
+    version: v1alpha1
+    receivers:
+      - name: portal
+        type: webhook
+        url: https://portal.example.com/hooks/bookrunner
+      - name: platform-slack
+        type: slack
+```
+
+A Slack URL, and a webhook URL that should stay secret, go in Secret `bookrunner-notification-secrets` under the receiver name. A new receiver gets the events of the last hour.
+
+If the webhook has an HMAC key, check `X-Bookrunner-Signature` as `sha256=` plus the hex HMAC-SHA256 of the exact body. With key `example-key`, body `{"version":"v1","event":"finished","id":"3f0c5a52-0d6e-4c55-9d0e-0b6a5a1f7f11-finished"}` gives `sha256=c701782fc47015e0e026a4dcd8d73535e3bc387ee63a1d81de1bf2bf5fd12311`.
+
 ## Release notes
 
 - All runbooks get `resolveWithin: 15m`.
 - Alert runs that have not started are now cancelled when their alert clears. This cannot be turned off.
 - The CRDs must be upgraded before the services.
 - Alertmanager must send resolved alerts.
+- Existing installations send no notifications until ConfigMap `bookrunner-notifications` exists.
 
 Sample runbooks and executions are in `specs/sample-runbooks.yaml` and `specs/sample-executions.yaml`. On kind, `requestedBy` is `kubernetes-admin`. Check the local user with `kubectl auth whoami`.
 

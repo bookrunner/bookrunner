@@ -560,6 +560,52 @@ spec:
                 description: LastResumeRequest is the last processed value of the
                   resume-request annotation.
                 type: string
+              notifications:
+                additionalProperties:
+                  description: RunbookNotification is the delivery record of one receiver.
+                  properties:
+                    paused:
+                      description: Paused is the last pause event recorded for this
+                        receiver.
+                      properties:
+                        result:
+                          description: Result is Sent or Dropped.
+                          enum:
+                          - Sent
+                          - Dropped
+                          type: string
+                        transitionTime:
+                          description: TransitionTime is the Paused condition time
+                            of this event.
+                          format: date-time
+                          type: string
+                      required:
+                      - result
+                      - transitionTime
+                      type: object
+                    resumed:
+                      description: Resumed is the last resume event recorded for this
+                        receiver.
+                      properties:
+                        result:
+                          description: Result is Sent or Dropped.
+                          enum:
+                          - Sent
+                          - Dropped
+                          type: string
+                        transitionTime:
+                          description: TransitionTime is the Paused condition time
+                            of this event.
+                          format: date-time
+                          type: string
+                      required:
+                      - result
+                      - transitionTime
+                      type: object
+                  type: object
+                description: Notifications records, by receiver, which pause events
+                  were sent or dropped.
+                type: object
               observedGeneration:
                 description: ObservedGeneration is the generation the conditions refer
                   to.

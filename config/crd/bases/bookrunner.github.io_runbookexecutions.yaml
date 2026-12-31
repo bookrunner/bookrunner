@@ -145,6 +145,27 @@ spec:
                 description: Message is an explanation for people.
                 maxLength: 4096
                 type: string
+              notifications:
+                additionalProperties:
+                  description: ExecutionNotification is the delivery record of one
+                    receiver.
+                  properties:
+                    finished:
+                      description: Finished is Sent or Dropped.
+                      enum:
+                      - Sent
+                      - Dropped
+                      type: string
+                    outcome:
+                      description: Outcome is Sent or Dropped.
+                      enum:
+                      - Sent
+                      - Dropped
+                      type: string
+                  type: object
+                description: Notifications records, by receiver, which events were
+                  sent or dropped.
+                type: object
               outcome:
                 description: |-
                   Outcome records whether the alert cleared after an alert-triggered run.

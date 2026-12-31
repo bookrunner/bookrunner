@@ -365,6 +365,35 @@ type RunbookStatus struct {
 	//
 	// +optional
 	LastResumeRequest string `json:"lastResumeRequest,omitempty"`
+
+	// Notifications records, by receiver, which pause events were sent or dropped.
+	//
+	// +optional
+	Notifications map[string]RunbookNotification `json:"notifications,omitempty"`
+}
+
+// RunbookNotification is the delivery record of one receiver.
+type RunbookNotification struct {
+	// Paused is the last pause event recorded for this receiver.
+	//
+	// +optional
+	Paused *NotificationRecord `json:"paused,omitempty"`
+
+	// Resumed is the last resume event recorded for this receiver.
+	//
+	// +optional
+	Resumed *NotificationRecord `json:"resumed,omitempty"`
+}
+
+// NotificationRecord is one sent or dropped Runbook event.
+type NotificationRecord struct {
+	// TransitionTime is the Paused condition time of this event.
+	TransitionTime metav1.Time `json:"transitionTime"`
+
+	// Result is Sent or Dropped.
+	//
+	// +kubebuilder:validation:Enum=Sent;Dropped
+	Result string `json:"result"`
 }
 
 // Requester is a Kubernetes user name that may run a runbook.
