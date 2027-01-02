@@ -25,6 +25,14 @@ trigger:
   tls:
     enabled: false
     secretName: bookrunner-webhook-tls
+ui:
+  enabled: false
+  image: ui
+  tag: dev
+  replicas: 1
+  resources: {}
+  networkPolicy:
+    from: []
 # The chart adds the two namespaces above to this list automatically.
 protectedNamespaces:
   - kube-*

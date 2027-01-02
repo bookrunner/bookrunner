@@ -1,0 +1,57 @@
+{{template "header" .Page}}
+<main id="content">
+  <h1>Overview</h1>
+  <ul class="stats">
+    <li><a href="/executions?phase=Pending&amp;phase=Running">Active {{.Active}} of {{.ActiveCap}}</a></li>
+    <li><a href="/executions?phase=Pending&amp;phase=Running">Waiting {{.Waiting}}</a>{{if .WaitingBy}} ({{range $i, $item := .WaitingBy}}{{if $i}}; {{end}}<span>{{$item.Name}}: {{$item.Value}}</span>{{end}}){{end}}</li>
+    <li>Paused {{.Paused}}</li>
+    <li><a href="/executions?phase=Failed&amp;since=24h">Failed (24h) {{.Failed24h}}</a></li>
+  </ul>
+
+  <h2>Needs attention</h2>
+  {{if .Attention}}
+  <table>
+    <thead><tr><th>Runbook</th><th>State</th><th>Owner</th></tr></thead>
+    <tbody>
+    {{range .Attention}}
+      <tr>
+        <td><a href="/runbooks/{{.Name}}">{{.Name}}</a></td>
+        <td><span class="state-{{.State}}">{{.State}}</span>: {{.Detail}}</td>
+        <td>{{.Owner}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{else}}
+  <p>No runbook needs attention.</p>
+  {{end}}
+
+  <h2>Last 24 hours</h2>
+  <ul class="stats">
+    {{range .Last24h}}
+    <li><a href="{{.Link}}">{{.Name}} {{.Value}}</a></li>
+    {{end}}
+  </ul>
+
+  <h2>Did the alert clear?</h2>
+  {{if .ClearRates}}
+  <table>
+    <thead><tr><th>Runbook</th><th>Dry run</th><th>Auto</th></tr></thead>
+    <tbody>
+    {{range .ClearRates}}
+      <tr>
+        <td><a href="/runbooks/{{.Runbook}}">{{.Runbook}}</a></td>
+        <td>{{.DryRun}}</td>
+        <td>{{.Auto}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{else}}
+  <p>No outcome yet.</p>
+  {{end}}
+
+  <h2>Latest executions</h2>
+  {{template "execution-table" .Latest}}
+</main>
+{{template "footer" .}}

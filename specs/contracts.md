@@ -26,7 +26,7 @@ IDs such as (Q9) refer to the first review, and (R1) to the second. "Must" is a 
 
 - **CRD source of truth (Q1):** `runbook-crds.yaml` until chunk 1 is finished. After that, the Go types generate the CRDs. Chunk 1 is done when the generated files contain every rule in `runbook-crds.yaml`.
 - **Namespace (Q26, R8):** both resources are used only in `runbooks`. An admission policy refuses both kinds anywhere else, because the controller would ignore them.
-- **Debug UI (Q17):** not in the first release. There is no `cmd/devui`.
+- **Web UI (Q17):** there is an optional read-only UI, see section 17.
 
 ## 2. Parameters and target
 
@@ -515,7 +515,8 @@ Nothing here blocks development.
 |---|---|
 | Finalizer on executions | `bookrunner.github.io/cleanup` |
 | Leader election Lease, in `bookrunner-system` | `bookrunner-controller` |
-| Service accounts, in `bookrunner-system` | `bookrunner-controller`, `bookrunner-trigger` |
+| Service accounts, in `bookrunner-system` | `bookrunner-controller`, `bookrunner-trigger`, `bookrunner-ui` |
+| UI Service, in `bookrunner-system` | `bookrunner-ui`, ClusterIP, port 8080 |
 | Annotation on the lock with the holder's name | `bookrunner.github.io/execution` |
 | Resume request annotation | `bookrunner.github.io/resume-request` |
 | Access setup annotation | `bookrunner.github.io/access-started-at` |
@@ -536,7 +537,8 @@ Nothing here blocks development.
 |---|---|
 | Alertmanager webhook | `POST /webhook/alertmanager`, port 8080, with or without TLS |
 | Routing explain | `POST /explain/alertmanager`, port 8080, same bearer token as the webhook |
-| Health checks | `/healthz` and `/readyz`, port 8081. The chart probes both on the controller and the trigger |
+| Health checks | `/healthz` and `/readyz`, port 8081. The chart probes both on the controller, the trigger and the UI |
+| Web UI | Pages on port 8080: `/`, `/executions`, `/executions/<name>`, `/runbooks`, `/runbooks/<name>`, `/static/ui.css`, `/static/ui.js` |
 | Metrics | `/metrics`, port 9090 |
 | Request body | At most 1 MiB. A larger webhook or explain request is refused with HTTP 413 |
 
@@ -593,3 +595,15 @@ Events are `finished`, `outcome`, `paused` and `resumed`. `finished` waits until
 The controller records delivery with a merge patch on `status.notifications`. Other status writes keep the resource version they read. Pause events, audit lines and final-phase metrics are written only after the status save succeeds.
 
 Webhook messages use the JSON format in `docs/notification-v1.schema.json`. Slack messages are plain text, at most one per second. `Rejected` and `Expired` are grouped by phase, runbook and reason.
+
+## 17. Web UI
+
+The optional service `bookrunner-ui` watches Runbooks and executions in the runbooks namespace and serves HTML. It is off unless `ui.enabled` is true. It has no login. Whoever can open it sees every run and runbook.
+
+It keeps objects in memory after removing `metadata.managedFields`, `spec.job.script`, and every annotation except `bookrunner.github.io/alert-starts-at`, `bookrunner.github.io/alert-resolved-at` and `bookrunner.github.io/resume-request`. The informer cache stores the same stripped objects. Active and waiting use `internal/rules`. "Being checked" is `rules.RunbookProcessed`. Reason names live in `api/v1alpha1`. Watch errors, a failed API check, or an unread Lease show "Data may be out of date" after 30 seconds. Watch errors clear after 90 seconds without one.
+
+The execution list accepts `runbook`, repeated `phase`, `namespace`, `mode`, `source`, `outcome`, `since` (`1h`, `24h`, `7d`) and `page`. `since` and "last 24 hours" use `creationTimestamp`. An empty phase is shown as New and matches `phase=Pending`. Unknown parameters and unknown `phase` values are ignored. `page` past the end shows the last page. Active filters are always shown.
+
+The service account `bookrunner-ui` may `get`, `list` and `watch` Runbooks and executions in the runbooks namespace, and `get` Lease `bookrunner-controller` in the system namespace. It has no ClusterRole.
+
+The chart creates no Ingress. Port 8081 is open. Port 8080 is closed unless `ui.networkPolicy.from` is non-empty. An empty `from` list must omit the 8080 rule, because Kubernetes treats an empty `from` as everyone. Only `GET` and `HEAD` are allowed. Pages set `Content-Security-Policy: default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` and `Cache-Control: no-store`.

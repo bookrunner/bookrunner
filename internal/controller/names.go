@@ -3,6 +3,7 @@ package controller
 import (
 	"time"
 
+	"github.com/bookrunner/bookrunner/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 )
@@ -44,27 +45,27 @@ const (
 	annotationAccessStarted = "bookrunner.github.io/access-started-at"
 	annotationPendingResult = "bookrunner.github.io/pending-result"
 
-	reasonReady                 = "Ready"
-	reasonInvalidPattern        = "InvalidPattern"
-	reasonUnknownPlaceholder    = "UnknownPlaceholder"
-	reasonClusterRoleNotFound   = "ClusterRoleNotFound"
-	reasonClusterRoleNotAllowed = "ClusterRoleNotAllowed"
-	reasonRetentionTooShort     = "RetentionTooShort"
+	reasonReady                 = v1alpha1.ReasonReady
+	reasonInvalidPattern        = v1alpha1.ReasonInvalidPattern
+	reasonUnknownPlaceholder    = v1alpha1.ReasonUnknownPlaceholder
+	reasonClusterRoleNotFound   = v1alpha1.ReasonClusterRoleNotFound
+	reasonClusterRoleNotAllowed = v1alpha1.ReasonClusterRoleNotAllowed
+	reasonRetentionTooShort     = v1alpha1.ReasonRetentionTooShort
 
-	reasonPreparingAccess   = "PreparingAccess"
-	reasonStarting          = "Starting"
-	reasonJobCreated        = "JobCreated"
-	reasonCompleted         = "Completed"
-	reasonNothingToDo       = "NothingToDo"
-	reasonScriptFailed      = "ScriptFailed"
-	reasonTimeout           = "Timeout"
-	reasonImagePullFailed   = "ImagePullFailed"
-	reasonPodNotStarted     = "PodNotStarted"
-	reasonJobCreationFailed = "JobCreationFailed"
-	reasonJobMissing        = "JobMissing"
-	reasonAccessSetupFailed = "AccessSetupFailed"
+	reasonPreparingAccess   = v1alpha1.ReasonPreparingAccess
+	reasonStarting          = v1alpha1.ReasonStarting
+	reasonJobCreated        = v1alpha1.ReasonJobCreated
+	reasonCompleted         = v1alpha1.ReasonCompleted
+	reasonNothingToDo       = v1alpha1.ReasonNothingToDo
+	reasonScriptFailed      = v1alpha1.ReasonScriptFailed
+	reasonTimeout           = v1alpha1.ReasonTimeout
+	reasonImagePullFailed   = v1alpha1.ReasonImagePullFailed
+	reasonPodNotStarted     = v1alpha1.ReasonPodNotStarted
+	reasonJobCreationFailed = v1alpha1.ReasonJobCreationFailed
+	reasonJobMissing        = v1alpha1.ReasonJobMissing
+	reasonAccessSetupFailed = v1alpha1.ReasonAccessSetupFailed
 
-	readyCondition = "Ready"
+	readyCondition = v1alpha1.ConditionReady
 	scriptKey      = "script.sh"
 	scriptMount    = "/runbook"
 	containerName  = "script"

@@ -1,6 +1,6 @@
 apiVersion: v2
 name: bookrunner
-description: Bookrunner controller and trigger service
+description: Bookrunner controller, trigger service and optional web UI
 type: application
 version: 0.1.0
 appVersion: "0.1.0"

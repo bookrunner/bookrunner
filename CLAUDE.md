@@ -21,10 +21,11 @@ Tools expected on PATH: `controller-gen` (v0.19.0 in CI), `setup-envtest`, `gola
 
 ## Architecture
 
-Two independent services that **never call each other**. The `RunbookExecution` custom resource is the queue, audit record and result store between them.
+Three services that **never call each other**. The `RunbookExecution` custom resource is the queue, audit record and result store between them.
 
 - **Trigger service** (`cmd/trigger`, `internal/trigger`): receives Alertmanager webhooks (`internal/trigger/source/alertmanager`), routes via a routes ConfigMap, looks up the owner, and creates a `RunbookExecution`. Also serves `/explain/alertmanager` (dry routing, creates nothing). Shared steps (enrich, route, create) live in `internal/trigger/pipeline`, so new sources can be added without touching the controller. Webhook, explain and health on 8080/8081, metrics on 9090; requests over 1 MiB get 413.
 - **Controller** (`cmd/controller`, `internal/controller`): watches `Runbook` and `RunbookExecution`; sets Runbook `Ready`, grants temporary per-run access (ServiceAccount, RoleBinding, ClusterRole check via SubjectAccessReview), takes a per-target Lease lock, creates the Job, records the result, then removes access and releases the lock. Leader election is on by default (Lease `bookrunner-controller` in `bookrunner-system`); tests disable it. Also runs retention deletion (every 1 min) and a leftover sweep (every 10 min).
+- **Web UI** (`cmd/ui`, `internal/ui`): optional, read-only. Watches Runbooks and executions, strips scripts and unused annotations, and serves HTML on 8080 with health on 8081. Off by default in the chart.
 - **Rules library** (`internal/rules`): pure functions deciding whether an execution may run. No Kubernetes client calls; the controller gathers facts (lock state, target, readiness) and passes them in, and the current time is an input so tests never sleep. A test enforces that this package doesn't import the Kubernetes client.
 - **API types** (`api/v1alpha1`): source of truth for the CRDs. `zz_generated.deepcopy.go` and the CRD YAMLs in `config/crd/bases` and `charts/bookrunner-crds/templates` are generated; do not hand-edit them, change the types and run `make generate`.
 - **Admission policies**: `config/admission/policies.yaml` and `charts/bookrunner/templates/admission.yaml`.
@@ -32,13 +33,13 @@ Two independent services that **never call each other**. The `RunbookExecution` 
 
 ### Namespaces
 
-The runbooks namespace and the services' namespace are configurable (`--runbooks-namespace`, `--system-namespace` on both binaries; chart values `namespaces.runbooks` and `namespaces.system`). Defaults are `runbooks` and `bookrunner-system`, and both may be the same namespace. In the controller, `NamespaceRunbooks` is a package variable set once by `controller.Configure`; never hardcode either name. The chart adds both namespaces to the protected list itself.
+The runbooks namespace and the services' namespace are configurable (`--runbooks-namespace`, `--system-namespace` on all three binaries; chart values `namespaces.runbooks` and `namespaces.system`). Defaults are `runbooks` and `bookrunner-system`, and both may be the same namespace. In the controller, `NamespaceRunbooks` is a package variable set once by `controller.Configure`; never hardcode either name. The chart adds both namespaces to the protected list itself.
 
 `/company/` is git-ignored and holds our site-specific deployment files (values, Dockerfiles, routes, runbooks). Never commit anything from it, and keep site-specific values out of the chart.
 
 ### Import isolation (enforced)
 
-`internal/trigger` + `cmd/trigger` must not import `internal/controller` or `cmd/controller`, and vice versa. Enforced by `depguard` in `.golangci.yml` and by `internal/isolation_test.go`. Shared code belongs in `api/` or `internal/rules`, not in either service.
+`internal/trigger` + `cmd/trigger` must not import `internal/controller` or `cmd/controller`, and vice versa. `internal/ui` + `cmd/ui` must not import the controller, the trigger service or `internal/notify`, and those must not import the UI. Enforced by `depguard` in `.golangci.yml` and by `internal/isolation_test.go`. Shared code belongs in `api/` or `internal/rules`, not in either service.
 
 ### Lifecycle details worth knowing
 
@@ -55,4 +56,4 @@ When behaviour changes, update the relevant spec in the same change.
 
 ## Images
 
-`Dockerfile.controller`, `Dockerfile.trigger`, `Dockerfile.runbook-tools` build `ghcr.io/bookrunner/{controller,trigger,runbook-tools}`; these are not yet published, so build and load locally (kind) for e2e.
+`Dockerfile.controller`, `Dockerfile.trigger`, `Dockerfile.ui`, `Dockerfile.runbook-tools` build `ghcr.io/bookrunner/{controller,trigger,ui,runbook-tools}`; these are not yet published, so build and load locally (kind) for e2e.

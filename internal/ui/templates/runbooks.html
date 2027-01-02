@@ -1,0 +1,24 @@
+{{template "header" .Page}}
+<main id="content">
+  <h1>Runbooks</h1>
+  {{if .Rows}}
+  <table>
+    <thead><tr><th>Name</th><th>Owner</th><th>Mode</th><th>State</th><th>Last 24 hours</th><th>Last execution</th></tr></thead>
+    <tbody>
+    {{range .Rows}}
+      <tr>
+        <td><a href="/runbooks/{{.Name}}">{{.Name}}</a></td>
+        <td>{{.Owner}}</td>
+        <td>{{.Mode}}</td>
+        <td><span class="state-{{.State}}">{{.State}}</span>: {{.Detail}}</td>
+        <td>{{.Last24h}}</td>
+        <td>{{if .LastExec}}<a href="/executions/{{.LastExec}}">{{.LastExec}}</a> {{template "time" .LastTime}}{{end}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{else}}
+  <p>No runbooks.</p>
+  {{end}}
+</main>
+{{template "footer" .}}

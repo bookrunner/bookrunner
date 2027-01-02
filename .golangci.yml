@@ -43,3 +43,30 @@ linters:
           deny:
             - pkg: github.com/bookrunner/bookrunner/internal/notify
               desc: only cmd/controller may import notifications
+        ui-isolation:
+          files:
+            - "**/cmd/ui/**"
+            - "**/internal/ui/**"
+          deny:
+            - pkg: github.com/bookrunner/bookrunner/internal/controller
+              desc: the UI must not import the controller
+            - pkg: github.com/bookrunner/bookrunner/internal/trigger
+              desc: the UI must not import the trigger service
+            - pkg: github.com/bookrunner/bookrunner/internal/notify
+              desc: the UI must not import notifications
+            - pkg: github.com/bookrunner/bookrunner/cmd/controller
+              desc: the UI must not import the controller
+            - pkg: github.com/bookrunner/bookrunner/cmd/trigger
+              desc: the UI must not import the trigger service
+        ui-importers:
+          files:
+            - "**/cmd/trigger/**"
+            - "**/internal/trigger/**"
+            - "**/cmd/controller/**"
+            - "**/internal/controller/**"
+            - "**/internal/notify/**"
+          deny:
+            - pkg: github.com/bookrunner/bookrunner/internal/ui
+              desc: other services must not import the UI
+            - pkg: github.com/bookrunner/bookrunner/cmd/ui
+              desc: other services must not import the UI

@@ -14,22 +14,22 @@ const (
 	PhaseRejected = v1alpha1.PhaseRejected
 	PhaseExpired  = v1alpha1.PhaseExpired
 
-	ReasonRunbookNotFound     = "RunbookNotFound"
-	ReasonStartDeadline       = "StartDeadlinePassed"
-	ReasonAlertResolved       = "AlertResolved"
-	ReasonWaitingForRunbook   = "WaitingForRunbook"
-	ReasonRunbookNotReady     = "RunbookNotReady"
-	ReasonSuspended           = "Suspended"
-	ReasonRunbookPaused       = "RunbookPaused"
-	ReasonRequesterNotAllowed = "RequesterNotAllowed"
-	ReasonInvalidParams       = "InvalidParams"
-	ReasonOutOfScope          = "OutOfScope"
-	ReasonWaitingForLock      = "WaitingForLock"
-	ReasonLimitReached        = "LimitReached"
-	ReasonTotalLimitReached   = "TotalLimitReached"
-	ReasonWaitingForCapacity  = "WaitingForCapacity"
+	ReasonRunbookNotFound     = v1alpha1.ReasonRunbookNotFound
+	ReasonStartDeadline       = v1alpha1.ReasonStartDeadline
+	ReasonAlertResolved       = v1alpha1.ReasonAlertResolved
+	ReasonWaitingForRunbook   = v1alpha1.ReasonWaitingForRunbook
+	ReasonRunbookNotReady     = v1alpha1.ReasonRunbookNotReady
+	ReasonSuspended           = v1alpha1.ReasonSuspended
+	ReasonRunbookPaused       = v1alpha1.ReasonRunbookPaused
+	ReasonRequesterNotAllowed = v1alpha1.ReasonRequesterNotAllowed
+	ReasonInvalidParams       = v1alpha1.ReasonInvalidParams
+	ReasonOutOfScope          = v1alpha1.ReasonOutOfScope
+	ReasonWaitingForLock      = v1alpha1.ReasonWaitingForLock
+	ReasonLimitReached        = v1alpha1.ReasonLimitReached
+	ReasonTotalLimitReached   = v1alpha1.ReasonTotalLimitReached
+	ReasonWaitingForCapacity  = v1alpha1.ReasonWaitingForCapacity
 
-	readyCondition       = "Ready"
+	readyCondition       = v1alpha1.ConditionReady
 	pausedCondition      = v1alpha1.ConditionPaused
 	defaultStartWithin   = "30m"
 	defaultLimitCount    = 3
@@ -292,7 +292,7 @@ func IsActive(item ExecutionFact) bool {
 	case v1alpha1.PhaseRunning:
 		return true
 	case v1alpha1.PhasePending:
-		return item.Reason == "PreparingAccess" || item.Reason == "Starting"
+		return item.Reason == v1alpha1.ReasonPreparingAccess || item.Reason == v1alpha1.ReasonStarting
 	default:
 		return false
 	}

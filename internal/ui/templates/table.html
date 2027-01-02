@@ -1,0 +1,22 @@
+{{define "execution-table"}}
+{{if .}}
+<table>
+  <thead><tr><th>Time</th><th>Runbook</th><th>Target</th><th>Mode</th><th>Result</th><th>Outcome</th><th>Source</th></tr></thead>
+  <tbody>
+  {{range .}}
+    <tr>
+      <td>{{template "time" .Time}}</td>
+      <td><a href="/runbooks/{{.Runbook}}">{{.Runbook}}</a></td>
+      <td>{{.Target}}</td>
+      <td>{{.Mode}}</td>
+      <td><a href="/executions/{{.Name}}"><span class="state-{{.Phase}}">{{.Phase}}</span></a></td>
+      <td>{{.Outcome}}</td>
+      <td>{{.Source}}</td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}
+<p>No executions.</p>
+{{end}}
+{{end}}

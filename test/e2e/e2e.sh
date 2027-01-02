@@ -21,9 +21,11 @@ kubectl config use-context "$CONTEXT" >/dev/null
 
 docker build -f "$ROOT/Dockerfile.controller" -t "ghcr.io/bookrunner/controller:${IMAGE_TAG}" "$ROOT"
 docker build -f "$ROOT/Dockerfile.trigger" -t "ghcr.io/bookrunner/trigger:${IMAGE_TAG}" "$ROOT"
+docker build -f "$ROOT/Dockerfile.ui" -t "ghcr.io/bookrunner/ui:${IMAGE_TAG}" "$ROOT"
 docker build -f "$ROOT/Dockerfile.runbook-tools" -t "ghcr.io/bookrunner/runbook-tools:${IMAGE_TAG}" "$ROOT"
 kind load docker-image "ghcr.io/bookrunner/controller:${IMAGE_TAG}" --name "$CLUSTER"
 kind load docker-image "ghcr.io/bookrunner/trigger:${IMAGE_TAG}" --name "$CLUSTER"
+kind load docker-image "ghcr.io/bookrunner/ui:${IMAGE_TAG}" --name "$CLUSTER"
 kind load docker-image "ghcr.io/bookrunner/runbook-tools:${IMAGE_TAG}" --name "$CLUSTER"
 
 helm upgrade --install bookrunner-crds "$ROOT/charts/bookrunner-crds" --kube-context "$CONTEXT" --wait
@@ -34,7 +36,9 @@ helm upgrade --install bookrunner "$ROOT/charts/bookrunner" \
   --kube-context "$CONTEXT" \
   --set controller.replicas=1 \
   --set controller.tag="$IMAGE_TAG" \
-  --set trigger.tag="$IMAGE_TAG"
+  --set trigger.tag="$IMAGE_TAG" \
+  --set ui.enabled=true \
+  --set ui.tag="$IMAGE_TAG"
 
 kubectl -n bookrunner-system create secret generic bookrunner-webhook-token \
   --from-literal=token=e2e-token \
@@ -61,6 +65,7 @@ EOF
 
 kubectl -n bookrunner-system rollout status deploy/bookrunner-controller --timeout=120s
 kubectl -n bookrunner-system rollout status deploy/bookrunner-trigger --timeout=120s
+kubectl -n bookrunner-system rollout status deploy/bookrunner-ui --timeout=120s
 
 kubectl apply -f "$ROOT/specs/sample-runbooks.yaml"
 kubectl -n runbooks wait --for=condition=Ready runbook --all --timeout=120s
@@ -284,6 +289,37 @@ done
 if [[ -z "$resolved" || ( "$outcome" != "Resolved" && "$outcome" != "AlreadyResolved" ) ]]; then
   kubectl -n runbooks get rbx "$alert_exec" -o yaml
   echo "resolved alert did not annotate the run or record an outcome" >&2
+  exit 1
+fi
+
+if kubectl auth can-i get secrets -n runbooks --as=system:serviceaccount:bookrunner-system:bookrunner-ui | grep -qx yes; then
+  echo "UI account can read Secrets" >&2
+  exit 1
+fi
+if kubectl auth can-i get configmaps -n runbooks --as=system:serviceaccount:bookrunner-system:bookrunner-ui | grep -qx yes; then
+  echo "UI account can read ConfigMaps" >&2
+  exit 1
+fi
+if kubectl auth can-i get pods -n runbooks --as=system:serviceaccount:bookrunner-system:bookrunner-ui | grep -qx yes; then
+  echo "UI account can read pods" >&2
+  exit 1
+fi
+if kubectl auth can-i create runbookexecutions -n runbooks --as=system:serviceaccount:bookrunner-system:bookrunner-ui | grep -qx yes; then
+  echo "UI account can create executions" >&2
+  exit 1
+fi
+
+kubectl -n bookrunner-system port-forward svc/bookrunner-ui 18081:8080 >/tmp/bookrunner-ui-pf.log 2>&1 &
+ui_pf=$!
+sleep 2
+ui_page="$(curl -fsS "http://127.0.0.1:18081/executions/${alert_exec}")"
+kill "$ui_pf" >/dev/null 2>&1 || true
+if ! printf "%s" "$ui_page" | grep -q "$alert_exec"; then
+  echo "UI did not show the alert execution" >&2
+  exit 1
+fi
+if ! printf "%s" "$ui_page" | grep -q "$outcome"; then
+  echo "UI did not show the outcome" >&2
   exit 1
 fi
 

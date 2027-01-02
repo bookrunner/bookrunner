@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -547,24 +548,23 @@ func finishPod(t *testing.T, ctx context.Context, exec *v1alpha1.RunbookExecutio
 		t.Fatal(err)
 	}
 	now := metav1.Now()
-	pod.Status.Phase = corev1.PodSucceeded
-	if exit != 0 {
-		pod.Status.Phase = corev1.PodFailed
-	}
-	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
-		Name:    containerName,
-		Image:   "example:dev",
-		ImageID: "test-image-id",
-		State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
-			ExitCode:   exit,
-			Message:    message,
-			StartedAt:  now,
-			FinishedAt: now,
-		}},
-	}}
-	if err := testClient.Status().Update(ctx, pod); err != nil {
-		t.Fatal(err)
-	}
+	updatePodStatus(t, ctx, jobName, func(pod *corev1.Pod) {
+		pod.Status.Phase = corev1.PodSucceeded
+		if exit != 0 {
+			pod.Status.Phase = corev1.PodFailed
+		}
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+			Name:    containerName,
+			Image:   "example:dev",
+			ImageID: "test-image-id",
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+				ExitCode:   exit,
+				Message:    message,
+				StartedAt:  now,
+				FinishedAt: now,
+			}},
+		}}
+	})
 }
 
 func createPullPod(t *testing.T, ctx context.Context, exec *v1alpha1.RunbookExecution, jobName string) {
@@ -576,15 +576,14 @@ func createPullPod(t *testing.T, ctx context.Context, exec *v1alpha1.RunbookExec
 	if err := testClient.Create(ctx, pod); err != nil {
 		t.Fatal(err)
 	}
-	pod.Status.Phase = corev1.PodPending
-	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
-		Name:  containerName,
-		Image: "example:dev",
-		State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}},
-	}}
-	if err := testClient.Status().Update(ctx, pod); err != nil {
-		t.Fatal(err)
-	}
+	updatePodStatus(t, ctx, jobName, func(pod *corev1.Pod) {
+		pod.Status.Phase = corev1.PodPending
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+			Name:  containerName,
+			Image: "example:dev",
+			State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}},
+		}}
+	})
 }
 
 func createRunningPod(t *testing.T, ctx context.Context, exec *v1alpha1.RunbookExecution, jobName string) {
@@ -596,15 +595,14 @@ func createRunningPod(t *testing.T, ctx context.Context, exec *v1alpha1.RunbookE
 	if err := testClient.Create(ctx, pod); err != nil {
 		t.Fatal(err)
 	}
-	pod.Status.Phase = corev1.PodRunning
-	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
-		Name:  containerName,
-		Image: "example:dev",
-		State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.Now()}},
-	}}
-	if err := testClient.Status().Update(ctx, pod); err != nil {
-		t.Fatal(err)
-	}
+	updatePodStatus(t, ctx, jobName, func(pod *corev1.Pod) {
+		pod.Status.Phase = corev1.PodRunning
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+			Name:  containerName,
+			Image: "example:dev",
+			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.Now()}},
+		}}
+	})
 }
 
 func markJobFailed(t *testing.T, ctx context.Context, jobName, reason string) {
@@ -659,12 +657,22 @@ func markDeadline(t *testing.T, ctx context.Context, jobName string) {
 
 func stopPod(t *testing.T, ctx context.Context, jobName string) {
 	t.Helper()
-	var pod corev1.Pod
-	if err := testClient.Get(ctx, types.NamespacedName{Namespace: NamespaceRunbooks, Name: jobName}, &pod); err != nil {
-		t.Fatal(err)
-	}
-	pod.Status.Phase = corev1.PodFailed
-	if err := testClient.Status().Update(ctx, &pod); err != nil {
+	updatePodStatus(t, ctx, jobName, func(pod *corev1.Pod) {
+		pod.Status.Phase = corev1.PodFailed
+	})
+}
+
+func updatePodStatus(t *testing.T, ctx context.Context, name string, mutate func(*corev1.Pod)) {
+	t.Helper()
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var pod corev1.Pod
+		if err := testReader.Get(ctx, types.NamespacedName{Namespace: NamespaceRunbooks, Name: name}, &pod); err != nil {
+			return err
+		}
+		mutate(&pod)
+		return testClient.Status().Update(ctx, &pod)
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 }

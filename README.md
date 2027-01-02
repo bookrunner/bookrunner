@@ -117,7 +117,32 @@ curl -sS -X POST "http://127.0.0.1:18080/explain/alertmanager" \
 
 The response shows the matched route, runbook, filled parameters and execution name. It does not check whether the controller would later accept the execution.
 
-Images are named `ghcr.io/bookrunner/controller`, `ghcr.io/bookrunner/trigger` and `ghcr.io/bookrunner/runbook-tools`. Until those packages are published and made public, build and load them locally.
+## Web UI
+
+The UI is off by default. It has no login. Everyone who can open it sees every run and runbook, including namespaces, workload names, parameters, user names and script messages. Put a login in front of it before anyone else can reach it.
+
+```bash
+helm upgrade --install bookrunner charts/bookrunner --set ui.enabled=true
+kubectl -n bookrunner-system port-forward svc/bookrunner-ui 18081:8080
+```
+
+Then open `http://127.0.0.1:18081`. With the default empty `ui.networkPolicy.from`, only port-forward works. Some cluster networks do not enforce NetworkPolicies; there, everyone in the cluster can open the UI.
+
+The recommended setup is a proxy with the company's single sign-on, such as oauth2-proxy, as the only allowed client:
+
+```yaml
+ui:
+  enabled: true
+  networkPolicy:
+    from:
+      - podSelector:
+          matchLabels:
+            app: oauth2-proxy
+```
+
+The proxy forwards to `http://bookrunner-ui.bookrunner-system.svc:8080`. Allow that proxy in the NetworkPolicy, and keep the UI Service off any Ingress of its own.
+
+Images are named `ghcr.io/bookrunner/controller`, `ghcr.io/bookrunner/trigger`, `ghcr.io/bookrunner/ui` and `ghcr.io/bookrunner/runbook-tools`. Until those packages are published and made public, build and load them locally.
 
 ## License
 

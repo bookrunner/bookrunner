@@ -1,0 +1,39 @@
+{{define "header"}}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Title}} · Bookrunner</title>
+  <link rel="stylesheet" href="/static/ui.css">
+  <script src="/static/ui.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">Bookrunner{{if .ClusterName}} <span>{{.ClusterName}}</span>{{end}}</div>
+    <nav>
+      <a href="/" {{if eq .Nav "overview"}}aria-current="page"{{end}}>Overview</a>
+      <a href="/executions" {{if eq .Nav "executions"}}aria-current="page"{{end}}>Executions</a>
+      <a href="/runbooks" {{if eq .Nav "runbooks"}}aria-current="page"{{end}}>Runbooks</a>
+    </nav>
+    <div class="state" id="status">
+      Controller: {{.Controller.State}}{{if and (eq .Controller.State "Not responding") (not .Controller.LastSeen.IsZero)}}, last seen <time datetime="{{utc .Controller.LastSeen}}">{{utcStamp .Controller.LastSeen}} UTC</time>{{end}}
+      · Data <time datetime="{{utc .DataTime}}">{{utcStamp .DataTime}} UTC</time>
+    </div>
+  </header>
+  <div id="stale">
+  {{if .Stale}}
+  <p class="notice" role="status">Data may be out of date. Last update <time datetime="{{utc .StaleAt}}">{{utcStamp .StaleAt}} UTC</time>.</p>
+  {{end}}
+  </div>
+  <p class="history">{{.History}}</p>
+{{end}}
+
+{{define "footer"}}
+</body>
+</html>
+{{end}}
+
+{{define "time"}}
+{{if .}}<time datetime="{{utc .}}">{{utcStamp .}} UTC</time>{{end}}
+{{end}}

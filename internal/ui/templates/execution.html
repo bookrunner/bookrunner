@@ -1,0 +1,54 @@
+{{template "header" .Page}}
+<main id="content">
+  {{if .Missing}}
+  <h1>Execution not found</h1>
+  <p>This execution may have been deleted after the retention.</p>
+  {{else}}
+  <h1>{{.Name}}</h1>
+  <h2>Result</h2>
+  <p><span class="state-{{.Phase}}">{{.Phase}}</span> {{.PhaseText}}</p>
+  {{if .Reason}}<p>{{.ReasonText}} <span class="reason">{{.Reason}}</span></p>{{end}}
+  {{if .Message}}<pre class="message">{{.Message}}</pre>{{end}}
+  {{if .ExitCode}}<p>Exit code {{.ExitCode}}</p>{{end}}
+
+  <h2>What</h2>
+  <dl>
+    <div><dt>Runbook</dt><dd><a href="/runbooks/{{.Runbook}}">{{.Runbook}}</a>{{if .Generation}} generation {{.Generation}}{{end}}</dd></div>
+    {{if .Mode}}<div><dt>Mode</dt><dd>{{.Mode}}</dd></div>{{end}}
+    {{if .Target}}<div><dt>Target</dt><dd>{{.Target}}</dd></div>{{end}}
+    {{if .Image}}<div><dt>Image</dt><dd>{{.Image}}</dd></div>{{end}}
+    {{if .ClusterRole}}<div><dt>ClusterRole</dt><dd>{{.ClusterRole}}</dd></div>{{end}}
+    {{if .Timeout}}<div><dt>Timeout</dt><dd>{{.Timeout}}</dd></div>{{end}}
+  </dl>
+  {{if .Params}}
+  <table>
+    <thead><tr><th>Parameter</th><th>Value</th></tr></thead>
+    <tbody>{{range .Params}}<tr><td>{{.Key}}</td><td>{{.Value}}</td></tr>{{end}}</tbody>
+  </table>
+  {{end}}
+
+  <h2>Why</h2>
+  <dl>
+    <div><dt>Source</dt><dd>{{.Source}}</dd></div>
+    <div><dt>Requested by</dt><dd>{{.RequestedBy}}</dd></div>
+    {{if .Correlation}}<div><dt>Correlation</dt><dd>{{.Correlation}}</dd></div>{{end}}
+    {{if .TriggerWhy}}<div><dt>Reason</dt><dd>{{.TriggerWhy}}</dd></div>{{end}}
+  </dl>
+
+  <h2>Timeline</h2>
+  <ol>
+    {{range .Timeline}}<li>{{.Name}} {{template "time" .Time}}</li>{{end}}
+  </ol>
+
+  {{if .Outcome}}
+  <h2>Outcome</h2>
+  <p>{{.OutcomeText}} <span class="reason">{{.Outcome}}</span></p>
+  {{end}}
+
+  {{if .Notifications}}
+  <h2>Notifications</h2>
+  <ul>{{range .Notifications}}<li>{{.Key}}: {{.Value}}</li>{{end}}</ul>
+  {{end}}
+  {{end}}
+</main>
+{{template "footer" .}}

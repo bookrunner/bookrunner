@@ -3,7 +3,7 @@
 {{- concat .Values.protectedNamespaces (list .Values.namespaces.runbooks .Values.namespaces.system) | uniq | toJson -}}
 {{- end -}}
 
-{{/* Scheduling and pull settings shared by both Deployments. */}}
+{{/* Scheduling and pull settings shared by the Deployments. */}}
 {{- define "bookrunner.podSettings" -}}
 {{- with .Values.imagePullSecrets }}
 imagePullSecrets:

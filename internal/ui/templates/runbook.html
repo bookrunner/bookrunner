@@ -1,0 +1,33 @@
+{{template "header" .Page}}
+<main id="content">
+  {{if .Missing}}
+  <h1>Runbook not found</h1>
+  <p>This runbook may have been deleted.</p>
+  {{else}}
+  <h1>{{.Name}}</h1>
+  <p>{{.Description}}</p>
+  <p><span class="state-{{.State}}">{{.State}}</span>: {{.Detail}}</p>
+  <dl>
+    <div><dt>Owner</dt><dd>{{.Owner}}</dd></div>
+    <div><dt>Mode</dt><dd>{{.Mode}}</dd></div>
+    <div><dt>Target</dt><dd>{{.Target}}</dd></div>
+    <div><dt>Scope</dt><dd>{{.Scope}}</dd></div>
+    <div><dt>Clear rate, dry run</dt><dd>{{.ClearDryRun}}</dd></div>
+    <div><dt>Clear rate, auto</dt><dd>{{.ClearAuto}}</dd></div>
+  </dl>
+  <h2>Parameters</h2>
+  {{if .Params}}
+  <table>
+    <thead><tr><th>Name</th><th>Pattern</th><th>Default</th><th>Required</th></tr></thead>
+    <tbody>{{range .Params}}<tr><td>{{.Name}}</td><td>{{.Pattern}}</td><td>{{.Default}}</td><td>{{.Required}}</td></tr>{{end}}</tbody>
+  </table>
+  {{else}}<p>No parameters.</p>{{end}}
+  <h2>Allowed requesters</h2>
+  <ul>{{range .Requesters}}<li>{{.}}</li>{{end}}</ul>
+  <h2>Limits</h2>
+  <ul>{{range .Limits}}<li>{{.Key}}: {{.Value}}</li>{{end}}</ul>
+  <h2>Latest executions</h2>
+  {{template "execution-table" .Latest}}
+  {{end}}
+</main>
+{{template "footer" .}}

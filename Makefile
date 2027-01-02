@@ -41,6 +41,12 @@ chart-lint: charts
 	helm lint charts/bookrunner
 	helm template bookrunner charts/bookrunner --set namespaces.runbooks=shared --set namespaces.system=shared --set createNamespaces=false > /dev/null
 	helm template bookrunner charts/bookrunner --set alertmanagerConfig.enabled=true --set 'alertmanagerConfig.alerts={KubeJobFailed}' > /dev/null
+	helm template bookrunner charts/bookrunner --set ui.enabled=true > /tmp/bookrunner-ui-empty.yaml
+	helm template bookrunner charts/bookrunner --set ui.enabled=true --set-json 'ui.networkPolicy.from=[{"podSelector":{"matchLabels":{"app":"oauth2-proxy"}}}]' > /tmp/bookrunner-ui-from.yaml
+	helm template bookrunner charts/bookrunner --set ui.enabled=true --set namespaces.runbooks=shared --set namespaces.system=shared --set createNamespaces=false > /dev/null
+	python3 test/chart/check_ui.py /tmp/bookrunner-ui-empty.yaml empty
+	python3 test/chart/check_ui.py /tmp/bookrunner-ui-from.yaml filled
+	helm template bookrunner charts/bookrunner | python3 test/chart/check_ui.py - disabled
 
 e2e:
 	bash test/e2e/e2e.sh

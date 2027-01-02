@@ -27,6 +27,17 @@ func TestServicesDoNotImportEachOther(t *testing.T) {
 	assertNoImport(t, filepath.Join(root, "internal", "controller"), "github.com/bookrunner/bookrunner/internal/notify")
 	assertNoImport(t, filepath.Join(root, "internal", "trigger"), "github.com/bookrunner/bookrunner/internal/notify")
 	assertNoImport(t, filepath.Join(root, "cmd", "trigger"), "github.com/bookrunner/bookrunner/internal/notify")
+	assertNoImport(t, filepath.Join(root, "cmd", "ui"), "github.com/bookrunner/bookrunner/internal/controller")
+	assertNoImport(t, filepath.Join(root, "cmd", "ui"), "github.com/bookrunner/bookrunner/internal/trigger")
+	assertNoImport(t, filepath.Join(root, "cmd", "ui"), "github.com/bookrunner/bookrunner/internal/notify")
+	assertNoImport(t, filepath.Join(root, "internal", "ui"), "github.com/bookrunner/bookrunner/internal/controller")
+	assertNoImport(t, filepath.Join(root, "internal", "ui"), "github.com/bookrunner/bookrunner/internal/trigger")
+	assertNoImport(t, filepath.Join(root, "internal", "ui"), "github.com/bookrunner/bookrunner/internal/notify")
+	assertNoImport(t, filepath.Join(root, "internal", "controller"), "github.com/bookrunner/bookrunner/internal/ui")
+	assertNoImport(t, filepath.Join(root, "internal", "trigger"), "github.com/bookrunner/bookrunner/internal/ui")
+	assertNoImport(t, filepath.Join(root, "internal", "notify"), "github.com/bookrunner/bookrunner/internal/ui")
+	assertNoImport(t, filepath.Join(root, "cmd", "controller"), "github.com/bookrunner/bookrunner/internal/ui")
+	assertNoImport(t, filepath.Join(root, "cmd", "trigger"), "github.com/bookrunner/bookrunner/internal/ui")
 }
 
 func repoRoot(t *testing.T) string {

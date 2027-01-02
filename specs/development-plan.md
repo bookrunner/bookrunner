@@ -263,7 +263,7 @@ Tell the security team before step 1, because automatic RoleBindings may raise a
 - Runbooks for nodes and other cluster-scoped objects
 - Runbooks that need a fixed identity, such as Azure workload identity
 - Several policies for one runbook in the same cluster
-- Debug UI. `kubectl` and `k9s` are enough for now
+- The optional web UI is specified in `features/f8-web-ui.md`
 
 ## Open decisions
 

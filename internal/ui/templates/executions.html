@@ -1,0 +1,48 @@
+{{template "header" .Page}}
+<form id="filters" method="get" action="/executions">
+  <label>Runbook <input name="runbook" value="{{.Query.Runbook}}"></label>
+  <fieldset>
+    <legend>Phase</legend>
+    {{$phases := .Query.Phases}}
+    {{range $phase := listPhases}}
+    <label class="check"><input type="checkbox" name="phase" value="{{$phase}}" {{if hasPhase $phases $phase}}checked{{end}}> {{$phase}}</label>
+    {{end}}
+  </fieldset>
+  <label>Namespace <input name="namespace" value="{{.Query.Namespace}}"></label>
+  <label>Mode
+    <select name="mode">
+      <option value="">Any</option>
+      <option value="DryRun" {{if eq .Query.Mode "DryRun"}}selected{{end}}>DryRun</option>
+      <option value="Auto" {{if eq .Query.Mode "Auto"}}selected{{end}}>Auto</option>
+    </select>
+  </label>
+  <label>Source <input name="source" value="{{.Query.Source}}"></label>
+  <label>Outcome
+    <select name="outcome">
+      <option value="">Any</option>
+      <option value="Resolved" {{if eq .Query.Outcome "Resolved"}}selected{{end}}>Resolved</option>
+      <option value="NotResolved" {{if eq .Query.Outcome "NotResolved"}}selected{{end}}>NotResolved</option>
+      <option value="AlreadyResolved" {{if eq .Query.Outcome "AlreadyResolved"}}selected{{end}}>AlreadyResolved</option>
+    </select>
+  </label>
+  <label>Since
+    <select name="since">
+      <option value="">All</option>
+      <option value="1h" {{if eq .Query.Since "1h"}}selected{{end}}>1h</option>
+      <option value="24h" {{if eq .Query.Since "24h"}}selected{{end}}>24h</option>
+      <option value="7d" {{if eq .Query.Since "7d"}}selected{{end}}>7d</option>
+    </select>
+  </label>
+  <button type="submit">Filter</button>
+</form>
+<main id="content">
+  <h1>Executions</h1>
+  <p class="filters">Active filters: {{if .FilterText}}{{.FilterText}}{{else}}none{{end}}</p>
+  <p>{{.Total}} executions, page {{.PageNum}} of {{.LastPage}}</p>
+  {{template "execution-table" .Rows}}
+  <p class="pager">
+    {{if .PrevLink}}<a href="{{.PrevLink}}">Previous</a>{{end}}
+    {{if .NextLink}}<a href="{{.NextLink}}">Next</a>{{end}}
+  </p>
+</main>
+{{template "footer" .}}

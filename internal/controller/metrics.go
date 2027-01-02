@@ -83,7 +83,7 @@ func recordFinalMetrics(exec *v1alpha1.RunbookExecution) {
 	if exec.Status.Resolved != nil {
 		mode = exec.Status.Resolved.Mode
 	}
-	if exec.Status.Reason == "RunbookNotFound" {
+	if exec.Status.Reason == v1alpha1.ReasonRunbookNotFound {
 		runbook = ""
 	}
 	executionsTotal.WithLabelValues(runbook, exec.Status.Phase, exec.Status.Reason, mode, exec.Spec.Trigger.Source).Inc()
