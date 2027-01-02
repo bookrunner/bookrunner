@@ -1,6 +1,6 @@
 # F8: Web UI
 
-**Status:** proposal, revised after review on 1 January 2027 · **Size:** M · **Needs:** F1, F2 and F3, which are implemented
+**Status:** implemented · **Size:** M · **Needs:** F1, F2 and F3, which are implemented
 
 This file is complete on its own. Rules that it does not mention stay as they are in `contracts.md`.
 
